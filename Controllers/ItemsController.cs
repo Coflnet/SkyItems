@@ -87,7 +87,10 @@ namespace Coflnet.Sky.Items.Controllers
         [Route("")]
         public async Task<IEnumerable<Item>> GetAllItems()
         {
-            return await context.Items.ToListAsync();
+            var items = await context.Items.AsNoTracking().ToListAsync();
+            foreach (var item in items)
+                item.Name = ItemNames.SafeNameOr(item.Name, item.Tag);
+            return items;
         }
 
         /// <summary>
@@ -121,7 +124,10 @@ namespace Coflnet.Sky.Items.Controllers
         [Route("/item/{itemTag}/modifiers/m/{slug}")]
         public async Task<List<string>> Modifiers(string itemTag, string slug)
         {
-            return await context.Modifiers.Where(m => m.Item == context.Items.Where(i => i.Tag == itemTag).FirstOrDefault() && m.Slug == slug).OrderByDescending(i => i.FoundCount).Select(i => i.Value).ToListAsync();
+            var values = await context.Modifiers.Where(m => m.Item == context.Items.Where(i => i.Tag == itemTag).FirstOrDefault() && m.Slug == slug).OrderByDescending(i => i.FoundCount).Select(i => i.Value).ToListAsync();
+            if (slug != "name" && slug != "alias")
+                return values;
+            return values.Where(ItemNames.IsSafeItemName).ToList();
         }
 
         /// <summary>
@@ -138,9 +144,15 @@ namespace Coflnet.Sky.Items.Controllers
                     .Take(Math.Min(count, MaxSearchCount) * 3)
                     .Select(i => new
                     {
-                        Name = i.Name ?? i.Modifiers.Where(m => (m.Slug == "name" || m.Slug == "alias") && m.Value != null)
-                        .OrderByDescending(m => m.FoundCount)
-                        .Select(m => m.Value).FirstOrDefault(),
+                        i.Name,
+                        // only evaluated in the fallback branch, i.e. when the stored name is missing or unsafe
+                        ModifierName = i.Name != null && i.Name.Length <= ItemNames.NameColumnLength
+                            && !i.Name.Contains("<") && !i.Name.Contains(">") && !i.Name.Contains("`") && !i.Name.Contains("\\")
+                            ? null
+                            : i.Modifiers.Where(m => m.Slug == "name" || m.Slug == "alias")
+                                .AsQueryable().Where(ItemNames.ModifierValueLooksSafe)
+                                .OrderByDescending(m => m.FoundCount)
+                                .Select(m => m.Value).FirstOrDefault(),
                         i.Tag,
                         i.Flags,
                         i.Tier
@@ -152,7 +164,7 @@ namespace Coflnet.Sky.Items.Controllers
                 {
                     Tag = item.Tag,
                     // manual name takes priority over most common
-                    Text = ImproveName(item.Name, item.Tag),
+                    Text = ImproveName(ItemNames.SafeNameOrNull(item.Name) ?? ItemNames.SafeNameOrNull(item.ModifierName), item.Tag),
                     Flags = item.Flags,
                     Tier = item.Tier
                 };
@@ -206,7 +218,7 @@ namespace Coflnet.Sky.Items.Controllers
         [ResponseCache(Duration = 600, Location = ResponseCacheLocation.Any, NoStore = false)]
         public async Task<IEnumerable<ItemPreview>> GetNewAhItems()
         {
-            return await context.Items.Where(i => i.Flags.HasFlag(ItemFlags.AUCTION) || i.Flags.HasFlag(ItemFlags.BAZAAR))
+            var items = await context.Items.Where(i => i.Flags.HasFlag(ItemFlags.AUCTION) || i.Flags.HasFlag(ItemFlags.BAZAAR))
                     .OrderByDescending(o => o.Id)
                     .Select(i => new ItemPreview()
                     {
@@ -215,6 +227,9 @@ namespace Coflnet.Sky.Items.Controllers
                     })
                     .Take(60)
                     .ToListAsync();
+            foreach (var item in items)
+                item.Name = ItemNames.SafeNameOr(item.Name, item.Tag);
+            return items;
         }
 
         /// <summary>
@@ -230,10 +245,13 @@ namespace Coflnet.Sky.Items.Controllers
             string[] altTags = ["PET_SKIN_" + itemTag, itemTag];
             var res = await context.Items.Where(i => altTags.Contains(i.Tag))
                     .Include(i => i.Modifiers.Where(m => !list.Contains(m.Slug)))
+                    .AsNoTracking()
                     .FirstOrDefaultAsync();
             if (res == null)
                 return null;
             FixNameIfNull(res);
+            res.Name = ItemNames.SafeNameOrNull(res.Name);
+            RemoveUnsafeNameModifiers(res);
             if (!preventUrlMigration)
                 MigrateUrl(res);
             else
@@ -252,10 +270,14 @@ namespace Coflnet.Sky.Items.Controllers
         [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any, NoStore = false)]
         public async Task<IEnumerable<Item>> ItemsWithoutIcon()
         {
-            return await context.Items.Where(i =>
+            var items = await context.Items.Where(i =>
                     (i.IconUrl == null && (i.MinecraftType == null || i.MinecraftType == "SKULL_ITEM"))
                     || i.Name == null || i.Name == "" || i.Name == i.Tag)
+                .AsNoTracking()
                 .ToListAsync();
+            foreach (var item in items)
+                item.Name = ItemNames.SafeNameOrNull(item.Name);
+            return items;
         }
 
         /// <summary>
@@ -285,7 +307,15 @@ namespace Coflnet.Sky.Items.Controllers
                 logger.LogInformation("Updated icon for " + itemTag + " to " + item.IconUrl);
                 changed = true;
             }
-            var sanitizedName = ImproveName(SanitizeItemName(name), itemTag);
+            var cleanedName = SanitizeItemName(name);
+            if (cleanedName == null && !string.IsNullOrWhiteSpace(name))
+                logger.LogWarning("Rejected unusable or unsafe name for {tag}", itemTag);
+            var sanitizedName = ImproveName(cleanedName, itemTag);
+            if (sanitizedName != null && !ItemNames.IsSafeItemColumnName(sanitizedName))
+            {
+                logger.LogWarning("Rejected name longer than the name column for {tag}", itemTag);
+                sanitizedName = null;
+            }
             if (ShouldReplaceName(item.Name, itemTag, sanitizedName))
             {
                 item.Name = sanitizedName;
@@ -320,7 +350,9 @@ namespace Coflnet.Sky.Items.Controllers
                 name = LeadingAmountPattern.Replace(name, "");
                 name = name.Trim();
             } while (name != previous);
-            return string.IsNullOrEmpty(name) ? null : name;
+            if (string.IsNullOrEmpty(name))
+                return null;
+            return ItemNames.IsSafeItemName(name) ? name : null;
         }
 
         /// <summary>
@@ -380,7 +412,7 @@ namespace Coflnet.Sky.Items.Controllers
 
             await foreach (var item in res)
             {
-                yield return new(item.Tag, item.Name);
+                yield return new(item.Tag, ItemNames.SafeNameOr(item.Name, item.Tag));
             }
         }
         /// <summary>
@@ -421,10 +453,19 @@ namespace Coflnet.Sky.Items.Controllers
 
         private static void FixNameIfNull(Item res)
         {
-            if (res.Name == null)
-                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && m.Value != null)
+            if (!ItemNames.IsSafeItemName(res.Name))
+                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && ItemNames.IsSafeItemName(m.Value))
                         .OrderByDescending(m => m.FoundCount)
                         .Select(m => m.Value).FirstOrDefault();
+        }
+
+        private static void RemoveUnsafeNameModifiers(Item res)
+        {
+            if (res.Modifiers == null)
+                return;
+            res.Modifiers = res.Modifiers
+                .Where(m => (m.Slug != "name" && m.Slug != "alias") || ItemNames.IsSafeItemName(m.Value))
+                .ToHashSet();
         }
 
         private static void MigrateUrl(Item res)

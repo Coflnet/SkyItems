@@ -1,0 +1,58 @@
+using System;
+using System.Linq;
+using System.Linq.Expressions;
+
+namespace Coflnet.Sky.Items.Models;
+
+/// <summary>
+/// Single source of truth for which item names may be stored and served. Names end up in HTML on
+/// the frontend, so anything that could break out of markup or a script string is rejected.
+/// </summary>
+public static class ItemNames
+{
+    /// <summary>
+    /// Matches the varchar(150) Modifiers.Value column, which holds the full item names.
+    /// </summary>
+    public const int MaxLength = 150;
+
+    /// <summary>
+    /// Length of the varchar(80) Items.Name column.
+    /// </summary>
+    public const int NameColumnLength = 80;
+
+    private static readonly char[] ForbiddenChars = ['<', '>', '`', '\\'];
+
+    /// <summary>
+    /// False for null/whitespace, names over <see cref="MaxLength"/>, control characters
+    /// (including newlines) and any of &lt; &gt; ` \. Apostrophes, ampersands and unicode
+    /// symbols like ✪ are fine.
+    /// </summary>
+    public static bool IsSafeItemName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > MaxLength)
+            return false;
+        return !name.Any(c => char.IsControl(c) || ForbiddenChars.Contains(c));
+    }
+
+    /// <summary>
+    /// Safe and short enough to be stored in the Items.Name column. Use where Items.Name is written
+    /// from untrusted input.
+    /// </summary>
+    public static bool IsSafeItemColumnName(string name) =>
+        IsSafeItemName(name) && name.Length <= NameColumnLength;
+
+    /// <summary>The name if safe, otherwise null.</summary>
+    public static string SafeNameOrNull(string name) => IsSafeItemName(name) ? name : null;
+
+    /// <summary>The name if safe, otherwise <paramref name="fallback"/> (usually the tag).</summary>
+    public static string SafeNameOr(string name, string fallback) => IsSafeItemName(name) ? name : fallback;
+
+    /// <summary>
+    /// Database-translatable approximation of <see cref="IsSafeItemName"/> for modifier values
+    /// (no control character check, callers still run <see cref="IsSafeItemName"/> on the result).
+    /// </summary>
+    public static readonly Expression<Func<Modifiers, bool>> ModifierValueLooksSafe = m =>
+        m.Value != null && m.Value.Length <= MaxLength
+        && !m.Value.Contains("<") && !m.Value.Contains(">")
+        && !m.Value.Contains("`") && !m.Value.Contains("\\");
+}

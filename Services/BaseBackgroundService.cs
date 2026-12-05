@@ -57,7 +57,7 @@ namespace Coflnet.Sky.Items.Services
                     await CopyOverItems(context, scope.ServiceProvider.GetRequiredService<HypixelContext>());
                 }
                 logger.LogInformation("fixing");
-                await FixItems(context);
+                await FixItems(context, logger);
                 await RewriteLegacySkycryptIconUrls(context, config["SKYCRYPT_BASE_URL"], logger);
             }
 
@@ -315,28 +315,9 @@ namespace Coflnet.Sky.Items.Services
                     match.Tag = item.Id;
                     context.Add(match);
                 }
-                if (!match.Tag.StartsWith("PET_SKIN"))
-                // they name pet skins without spaces different from what they are called in game so this is assigned through ah sales
-                    match.Name = item.Name.Truncate(44);
-                if (match.Name != item.Name && !match.Modifiers.Where(m => m.Slug == "abr").Any())
-                {
-                    match.Modifiers.Add(new Modifiers()
-                    {
-                        Slug = "name",
-                        Value = item.Name // save full name
-                    });
-                }
-                if (!Regex.Match(match.Name, "^[a-zA-Z0-9 ]*$").Success && !match.Modifiers.Where(m => m.Slug == "alias").Any())
-                {
-                    // remove non-normal characters
-                    var newName = Regex.Replace(match.Name, "[^a-zA-Z0-9 ]", "").Replace("  ", " ").ToLower();
-                    match.Modifiers.Add(new Modifiers()
-                    {
-                        Slug = "alias",
-                        Value = newName
-                    });
-                }
-                var parts = match.Name.Split(' ');
+                if (!ApplyApiName(match, item.Name))
+                    logger.LogWarning("Not applying the unsafe name of {tag} from the hypixel api", item.Id);
+                var parts = match.Name?.Split(' ') ?? [];
                 if (parts.Length > 1 && !match.Modifiers.Where(m => m.Slug == "abr").Any())
                 {
                     var abr = string.Join("", parts.Select(p => p[0]));
@@ -624,6 +605,92 @@ namespace Coflnet.Sky.Items.Services
             };
         }
 
+        /// <summary>
+        /// Removes unsafe "name"/"alias" modifiers and clears unsafe item names, saved on its own so
+        /// unrelated failures later in <see cref="FixItems"/> cannot drop the cleanup.
+        /// </summary>
+        internal static async Task CleanUnsafeNames(ItemDbContext context, ILogger logger)
+        {
+            try
+            {
+                await RemoveUnsafeModifiers(context, logger);
+                await ClearUnsafeItemNames(context, logger);
+                await context.SaveChangesAsync();
+            }
+            catch (Exception e)
+            {
+                logger.LogError(e, "Failed to clean up unsafe item names");
+            }
+        }
+
+        private static async Task RemoveUnsafeModifiers(ItemDbContext context, ILogger logger)
+        {
+            var candidates = await context.Modifiers
+                .Where(m => (m.Slug == "name" || m.Slug == "alias") && m.Value != null
+                    && (m.Value.Length > ItemNames.MaxLength
+                        || m.Value.Contains("<") || m.Value.Contains(">")
+                        || m.Value.Contains("`") || m.Value.Contains("\\")
+                        || m.Value.Contains("\n") || m.Value.Contains("\r") || m.Value.Contains("\t")))
+                .ToListAsync();
+            var unsafeModifiers = candidates.Where(m => !ItemNames.IsSafeItemName(m.Value)).ToList();
+            if (unsafeModifiers.Count == 0)
+                return;
+            logger.LogWarning("Removing {count} unsafe name/alias modifiers", unsafeModifiers.Count);
+            context.RemoveRange(unsafeModifiers);
+        }
+
+        private static async Task ClearUnsafeItemNames(ItemDbContext context, ILogger logger)
+        {
+            var candidates = await context.Items
+                .Where(i => i.Name != null
+                    && (i.Name.Contains("<") || i.Name.Contains(">")
+                        || i.Name.Contains("`") || i.Name.Contains("\\")
+                        || i.Name.Contains("\n") || i.Name.Contains("\r") || i.Name.Contains("\t")))
+                .ToListAsync();
+            foreach (var item in candidates.Where(i => !ItemNames.IsSafeItemName(i.Name)))
+            {
+                logger.LogWarning("Clearing unsafe name of {tag}", item.Tag);
+                item.Name = null;
+            }
+        }
+
+        /// <summary>
+        /// Applies the name from the hypixel items api: the (truncated) Name, the full name as "name" modifier
+        /// and the alias. Does nothing and returns false when the name is unsafe, other item data is unaffected.
+        /// </summary>
+        internal static bool ApplyApiName(Models.Item match, string apiName)
+        {
+            if (!ItemNames.IsSafeItemName(apiName))
+                return false;
+            if (!match.Tag.StartsWith("PET_SKIN"))
+            // they name pet skins without spaces different from what they are called in game so this is assigned through ah sales
+                match.Name = apiName.Truncate(44);
+            if (match.Name != apiName && !match.Modifiers.Where(m => m.Slug == "abr").Any())
+            {
+                match.Modifiers.Add(new Modifiers()
+                {
+                    Slug = "name",
+                    Value = apiName // save full name
+                });
+            }
+            AddAliasIfNeeded(match);
+            return true;
+        }
+
+        private static void AddAliasIfNeeded(Models.Item match)
+        {
+            if (match.Name == null || Regex.Match(match.Name, "^[a-zA-Z0-9 ]*$").Success
+                || match.Modifiers.Where(m => m.Slug == "alias").Any())
+                return;
+            // remove non-normal characters
+            var newName = Regex.Replace(match.Name, "[^a-zA-Z0-9 ]", "").Replace("  ", " ").ToLower();
+            match.Modifiers.Add(new Modifiers()
+            {
+                Slug = "alias",
+                Value = newName
+            });
+        }
+
         private static string GetId(string skinString)
         {
             dynamic skinData = JsonConvert.DeserializeObject(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(skinString)));
@@ -647,10 +714,11 @@ namespace Coflnet.Sky.Items.Services
                             Slug = "name",
                             Type = Modifiers.DataType.STRING,
                             Value = ItemReferences.RemoveReforgesAndLevel(i.Name)
-                        }).ToHashSet();
+                        }).Where(m => ItemNames.IsSafeItemName(m.Value)).ToHashSet();
                         var name = dbItem.Name;
                         if (names.Count() > 0)
                             name = dbItem.Names.MaxBy(i => i.OccuredTimes).Name;
+                        name = ItemNames.SafeNameOrNull(name);
                         var item = new Models.Item()
                         {
                             Id = dbItem.Id,
@@ -683,9 +751,10 @@ namespace Coflnet.Sky.Items.Services
         /// </summary>
         /// <param name="context"></param>
         /// <returns></returns>
-        private static async Task FixItems(ItemDbContext context)
+        private static async Task FixItems(ItemDbContext context, ILogger logger)
         {
             Console.WriteLine("fixing items");
+            await CleanUnsafeNames(context, logger);
             using (var db = new HypixelContext())
             {
                 //var items = await db.Items.ToListAsync();
@@ -754,9 +823,10 @@ namespace Coflnet.Sky.Items.Services
                     if (item.Tag.StartsWith("PET_SKIN") && !(item.Name?.Contains("Skin") ?? false))
                     {
                         var name = await context.Modifiers.Where(i => i.Slug == "name" && i.Value != null && i.Value.Contains("Skin") && i.ItemId == item.Id)
+                            .Where(ItemNames.ModifierValueLooksSafe)
                             .OrderByDescending(i => i.FoundCount)
                             .Select(i => i.Value).FirstOrDefaultAsync();
-                        if (name != null)
+                        if (ItemNames.IsSafeItemColumnName(name))
                         {
                             item.Name = name;
                             item.NpcBuyPrice = 0;

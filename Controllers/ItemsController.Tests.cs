@@ -302,6 +302,275 @@ public class ItemsControllerTests
             });
         });
 
+    private const string XssPayload = "</script><script>window.w14||alert(window.w14='proof')</script>";
+
+    [Test]
+    public void XssPayloadIsRejectedByNameChecks()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ItemNames.IsSafeItemName(XssPayload), Is.False);
+            Assert.That(ItemsController.SanitizeItemName(XssPayload), Is.Null);
+            Assert.That(ItemsController.SanitizeItemName("§a" + XssPayload), Is.Null);
+        });
+    }
+
+    [TestCase("Rabbit's Special Mocktail")]
+    [TestCase("Withered Hyperion ✪✪✪✪✪")]
+    [TestCase("Mithril & Titanium")]
+    [TestCase("\"Fragranced\" Brown Mushroom \"Paste\"")]
+    [TestCase("⚚ Necron's Chestplate (+5) - 100%")]
+    [TestCase("Enchanted Cookie ✦")]
+    public void LegitimateNamesAreSafe(string name)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ItemNames.IsSafeItemName(name), Is.True);
+            Assert.That(ItemsController.SanitizeItemName(name), Is.EqualTo(name));
+        });
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("  ")]
+    [TestCase("a<b")]
+    [TestCase("a>b")]
+    [TestCase("a`b")]
+    [TestCase("a\\b")]
+    [TestCase("a\nb")]
+    [TestCase("a\tb")]
+    public void UnsafeNamesAreRejected(string name)
+    {
+        Assert.That(ItemNames.IsSafeItemName(name), Is.False);
+    }
+
+    [Test]
+    public void NamesAreCappedAtTheModifierValueLength()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ItemNames.MaxLength, Is.EqualTo(150));
+            Assert.That(ItemNames.IsSafeItemName(new string('a', 81)), Is.True);
+            Assert.That(ItemNames.IsSafeItemName(new string('a', 150)), Is.True);
+            Assert.That(ItemNames.IsSafeItemName(new string('a', 151)), Is.False);
+        });
+    }
+
+    [Test]
+    public void ItemColumnNamesAreCappedAtTheNameColumnLength()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ItemNames.IsSafeItemColumnName(new string('a', 80)), Is.True);
+            Assert.That(ItemNames.IsSafeItemColumnName(new string('a', 81)), Is.False);
+            Assert.That(ItemNames.IsSafeItemColumnName("a<b"), Is.False);
+        });
+    }
+
+    [Test]
+    public Task SetTextureForItemDoesNotStoreNameLongerThanTheNameColumn() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item { Tag = "LONG_NAME_ITEM", Name = "LONG_NAME_ITEM" });
+        }, async (context, controller) =>
+        {
+            await controller.SetTextureForItem("LONG_NAME_ITEM", null, new string('a', 81));
+
+            Assert.That(context.Items.Single().Name, Is.EqualTo("LONG_NAME_ITEM"));
+        });
+
+    [Test]
+    public void ApplyApiNameSkipsOnlyNameWritesForUnsafeNames()
+    {
+        var item = new Item { Tag = "POISONED", Name = "Old Name", Modifiers = new HashSet<Modifiers>() };
+
+        var applied = BaseBackgroundService.ApplyApiName(item, XssPayload);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False);
+            Assert.That(item.Name, Is.EqualTo("Old Name"));
+            Assert.That(item.Modifiers, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void ApplyApiNameStoresTruncatedNameFullModifierAndAlias()
+    {
+        var item = new Item { Tag = "LONG", Modifiers = new HashSet<Modifiers>() };
+        var fullName = "Mithril & Titanium " + new string('x', 60);
+
+        var applied = BaseBackgroundService.ApplyApiName(item, fullName);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.True);
+            Assert.That(item.Name, Is.EqualTo(fullName.Substring(0, 44)));
+            Assert.That(item.Modifiers.Any(m => m.Slug == "name" && m.Value == fullName), Is.True);
+            Assert.That(item.Modifiers.Any(m => m.Slug == "alias"), Is.True);
+        });
+    }
+
+    [Test]
+    public Task SetTextureForItemDoesNotStoreXssName() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item { Tag = "GENERALS_ARMOR_OF_THE_RESISTANCE_CHESTPL", Name = "GENERALS_ARMOR_OF_THE_RESISTANCE_CHESTPL" });
+        }, async (context, controller) =>
+        {
+            await controller.SetTextureForItem("GENERALS_ARMOR_OF_THE_RESISTANCE_CHESTPL", null, XssPayload);
+
+            var item = context.Items.Single();
+            Assert.That(item.Name, Is.EqualTo("GENERALS_ARMOR_OF_THE_RESISTANCE_CHESTPL"));
+        });
+
+    [Test]
+    public Task GetItemInfoHidesUnsafeStoredNameAndFallsBackToTag() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item
+            {
+                Tag = "POISONED_ITEM",
+                Name = XssPayload,
+                Modifiers = new HashSet<Modifiers> { new Modifiers { Slug = "name", Value = XssPayload } }
+            });
+        }, async (_, controller) =>
+        {
+            var info = await controller.GetItemInfo("POISONED_ITEM");
+
+            Assert.That(info.Name, Is.EqualTo("POISONED_ITEM"));
+            Assert.That(info.Modifiers.Any(m => m.Value == XssPayload), Is.False);
+        });
+
+    [Test]
+    public Task GetItemInfoUsesSafeModifierNameWhenStoredNameIsUnsafe() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item
+            {
+                Tag = "POISONED_ITEM",
+                Name = XssPayload,
+                Modifiers = new HashSet<Modifiers>
+                {
+                    new Modifiers { Slug = "name", Value = XssPayload, FoundCount = 9 },
+                    new Modifiers { Slug = "name", Value = "Safe Name", FoundCount = 1 }
+                }
+            });
+        }, async (_, controller) =>
+        {
+            var info = await controller.GetItemInfo("POISONED_ITEM");
+
+            Assert.That(info.Name, Is.EqualTo("Safe Name"));
+        });
+
+    [Test]
+    public Task ListEndpointsNeverReturnUnsafeNames() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item
+            {
+                Tag = "POISONED_ITEM",
+                Name = XssPayload,
+                Flags = ItemFlags.AUCTION,
+                Modifiers = new HashSet<Modifiers>
+                {
+                    new Modifiers { Slug = "alias", Value = XssPayload, FoundCount = 9 },
+                    new Modifiers { Slug = "name", Value = "Poisoned Item", FoundCount = 1 }
+                }
+            });
+        }, async (_, controller) =>
+        {
+            var search = (await controller.Search("poisoned")).Single();
+            var names = new List<ItemPreview>();
+            await foreach (var n in controller.GetItemInfo())
+                names.Add(n);
+            var newest = (await controller.GetNewAhItems()).Single();
+            var noIcon = (await controller.ItemsWithoutIcon()).Single();
+            var modifiers = await controller.Modifiers("POISONED_ITEM", "alias");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(search.Text, Is.EqualTo("Poisoned Item"));
+                Assert.That(names.Single().Name, Is.EqualTo("POISONED_ITEM"));
+                Assert.That(newest.Name, Is.EqualTo("POISONED_ITEM"));
+                Assert.That(noIcon.Name, Is.Null);
+                Assert.That(modifiers, Is.Empty);
+            });
+        });
+
+    [Test]
+    public Task GetAllItemsReplacesUnsafeNamesWithTag() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item { Tag = "POISONED_ITEM", Name = XssPayload });
+            context.Items.Add(new Item { Tag = "FRAGRANCED_BROWN_MUSHROOM_PASTE", Name = "\"Fragranced\" Brown Mushroom \"Paste\"" });
+        }, async (_, controller) =>
+        {
+            var items = (await controller.GetAllItems()).ToDictionary(i => i.Tag, i => i.Name);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(items["POISONED_ITEM"], Is.EqualTo("POISONED_ITEM"));
+                Assert.That(items["FRAGRANCED_BROWN_MUSHROOM_PASTE"], Is.EqualTo("\"Fragranced\" Brown Mushroom \"Paste\""));
+            });
+        });
+
+    [Test]
+    public Task AllModifiersEndpointFiltersUnsafeNameAndAliasValues() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item
+            {
+                Tag = "POISONED_ITEM",
+                Modifiers = new HashSet<Modifiers>
+                {
+                    new Modifiers { Slug = "name", Value = XssPayload },
+                    new Modifiers { Slug = "alias", Value = XssPayload },
+                    new Modifiers { Slug = "name", Value = "Safe Name" },
+                    new Modifiers { Slug = "color", Value = "red" }
+                }
+            });
+        }, async (_, controller) =>
+        {
+            var all = await controller.Modifiers("POISONED_ITEM");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(all["name"], Is.EquivalentTo(new[] { "Safe Name" }));
+                Assert.That(all.ContainsKey("alias"), Is.False);
+                Assert.That(all["color"], Is.EquivalentTo(new[] { "red" }));
+            });
+        });
+
+    [Test]
+    public Task CleanUnsafeNamesRemovesOnlyUnsafeRowsAndKeepsQuotedNames() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item
+            {
+                Tag = "POISONED_ITEM",
+                Name = XssPayload,
+                Modifiers = new HashSet<Modifiers>
+                {
+                    new Modifiers { Slug = "name", Value = XssPayload },
+                    new Modifiers { Slug = "name", Value = new string('a', 120) },
+                    new Modifiers { Slug = "name", Value = "\"Paste\"" }
+                }
+            });
+            context.Items.Add(new Item { Tag = "QUOTED", Name = "\"Fragranced\" Paste" });
+        }, async (context, _) =>
+        {
+            await BaseBackgroundService.CleanUnsafeNames(context, NullLogger.Instance);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(context.Items.Single(i => i.Tag == "POISONED_ITEM").Name, Is.Null);
+                Assert.That(context.Items.Single(i => i.Tag == "QUOTED").Name, Is.EqualTo("\"Fragranced\" Paste"));
+                Assert.That(context.Modifiers.Select(m => m.Value).ToList(),
+                    Is.EquivalentTo(new[] { new string('a', 120), "\"Paste\"" }));
+            });
+        });
+
     private static async Task WithSeededContext(Action<ItemDbContext> seed, Func<ItemDbContext, ItemsController, Task> body)
     {
         // A shared, kept-open connection is required for SQLite's ":memory:" database to survive

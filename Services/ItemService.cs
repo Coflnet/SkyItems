@@ -86,7 +86,9 @@ namespace Coflnet.Sky.Items.Services
                         occurences.AddOrUpdate((auction.Tag, "reforge", auction.Reforge.ToString()), k => 1, (k, v) => v + 1);
                         occurences.AddOrUpdate((auction.Tag, "count", auction.Count.ToString()), k => 1, (k, v) => v + 1);
                         occurences.AddOrUpdate((auction.Tag, "tier", auction.Tier.ToString()), k => 1, (k, v) => v + 1);
-                        occurences.AddOrUpdate((auction.Tag, "name", GetName(auction)), k => 1, (k, v) => v + 1);
+                        var auctionName = GetName(auction);
+                        if (ItemNames.IsSafeItemName(auctionName))
+                            occurences.AddOrUpdate((auction.Tag, "name", auctionName), k => 1, (k, v) => v + 1);
 
                         var descKey = (auction.Tag, auction.Context["lore"]);
                         descriptions.AddOrUpdate(descKey, k => 1, (k, v) => v + 1);
@@ -246,7 +248,7 @@ namespace Coflnet.Sky.Items.Services
                 var item = new Models.Item()
                 {
                     Flags = ItemFlags.AUCTION,
-                    Name = auction.ItemName,
+                    Name = ItemNames.IsSafeItemColumnName(auction.ItemName) ? auction.ItemName : null,
                     Tag = auction.Tag,
                     Tier = auction.Tier
                 };
@@ -307,34 +309,36 @@ namespace Coflnet.Sky.Items.Services
             }
         }
 
+        private void RecordNameModifier(Models.Item item, string name)
+        {
+            var nameProp = item.Modifiers.Where(m => m.Slug == "name" && m.Value == name).FirstOrDefault();
+            if (nameProp != null)
+            {
+                nameProp.FoundCount++;
+                if (nameProp.Id != 0)
+                    db.Update(nameProp);
+                return;
+            }
+            item.Modifiers.Add(new Modifiers()
+            {
+                Slug = "name",
+                Value = name,
+                Type = Modifiers.DataType.STRING
+            });
+            db.Update(item);
+        }
+
         private void AddItemDetailsForAuction(SaveAuction auction, List<Models.Item> itemsWithDetails)
         {
             var tag = auction.Tag;
             var item = itemsWithDetails.Where(i => i.Tag == tag).FirstOrDefault();
             UpdateModifiers(auction, item);
             var name = ItemReferences.RemoveReforgesAndLevel(auction.ItemName);
-            var nameProp = item.Modifiers.Where(m => m.Slug == "name" && m.Value == name).FirstOrDefault();
             // this has been seen on auction now
             if (!item.Flags.HasFlag(ItemFlags.AUCTION))
                 item.Flags |= ItemFlags.AUCTION;
-
-            if (nameProp == null)
-            {
-                nameProp = new Modifiers()
-                {
-                    Slug = "name",
-                    Value = name,
-                    Type = Modifiers.DataType.STRING
-                };
-                item.Modifiers.Add(nameProp);
-                db.Update(item);
-            }
-            else
-            {
-                nameProp.FoundCount++;
-                if (nameProp.Id != 0)
-                    db.Update(nameProp);
-            }
+            if (ItemNames.IsSafeItemName(name))
+                RecordNameModifier(item, name);
 
             if (auction.UId % 5 != 1 || !auction.Context.ContainsKey("lore"))
             {
@@ -393,6 +397,8 @@ namespace Coflnet.Sky.Items.Services
             }
         }
 
+        private static bool IsNameSlug(string slug) => slug == "name" || slug == "alias";
+
         internal async Task<Dictionary<string, HashSet<string>>> GetAllModifiersAsync(string itemTag, bool force = false)
         {
             IQueryable<Modifiers> select = db.Items.Where(i => i.Tag == itemTag).Include(i => i.Modifiers).SelectMany(i => i.Modifiers);
@@ -409,6 +415,7 @@ namespace Coflnet.Sky.Items.Services
                         .GroupBy(m => new { m.Slug, m.Value })
                         .Select(i => new { i.Key, occured = i.Sum(m => m.FoundCount) })
                         .ToListAsync();
+            allMods = allMods.Where(m => !IsNameSlug(m.Key.Slug) || ItemNames.IsSafeItemName(m.Key.Value)).ToList();
 
             if (itemTag != "*")
             {
