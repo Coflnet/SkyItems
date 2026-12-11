@@ -571,6 +571,18 @@ public class ItemsControllerTests
             });
         });
 
+    [TestCase(null, "public,max-age=300")]
+    [TestCase("https://static.coflnet.com/sky/icons/SOGGY_SKULL", "public,max-age=3600")]
+    public Task PaperMetadataExpiresUntilPackIsPublished(string iconUrl, string expectedCache) =>
+        WithSeededContext(db => db.Items.Add(new Item { Tag = "SOGGY_SKULL", MinecraftType = "PAPER", IconUrl = iconUrl }),
+            async (_, controller) =>
+            {
+                controller.ControllerContext.HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+                controller.Response.Headers.CacheControl = "public,max-age=3600";
+                await controller.GetItemInfo("SOGGY_SKULL", preventUrlMigration: true);
+                Assert.That(controller.Response.Headers.CacheControl.ToString(), Is.EqualTo(expectedCache));
+            });
+
     private static async Task WithSeededContext(Action<ItemDbContext> seed, Func<ItemDbContext, ItemsController, Task> body)
     {
         // A shared, kept-open connection is required for SQLite's ":memory:" database to survive

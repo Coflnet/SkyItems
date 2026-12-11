@@ -188,7 +188,7 @@ public class BaseBackgroundServiceTests
     /// AUTOINCREMENT on a column declared exactly as INTEGER, so override the store type for this
     /// test-only context (same workaround as ItemsController.Tests.cs's CaseInsensitiveItemDbContext).
     /// </summary>
-    private class SqliteCompatibleItemDbContext : ItemDbContext
+    internal class SqliteCompatibleItemDbContext : ItemDbContext
     {
         public SqliteCompatibleItemDbContext(DbContextOptions<ItemDbContext> options) : base(options)
         {

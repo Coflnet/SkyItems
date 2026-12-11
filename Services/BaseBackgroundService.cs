@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Items.Models;
@@ -25,18 +27,22 @@ namespace Coflnet.Sky.Items.Services
         private IServiceScopeFactory scopeFactory;
         private IConfiguration config;
         private ILogger<BaseBackgroundService> logger;
-        private SkyItemIconSync iconSync;
+        private readonly SkyItemIconSync iconSync;
+        private readonly IHttpClientFactory httpClientFactory;
+        private IReadOnlyCollection<Models.Hypixel.Item> apiItems;
+        private DateTimeOffset? catalogLastModified;
         private Prometheus.Counter consumeCount = Prometheus.Metrics.CreateCounter("sky_items_consume", "How many messages were consumed");
         private Prometheus.Counter apiUpdateCount = Prometheus.Metrics.CreateCounter("sky_items_api_update", "Increased when updated items from hypixel api");
 
         public BaseBackgroundService(
             IServiceScopeFactory scopeFactory, IConfiguration config, ILogger<BaseBackgroundService> logger,
-            SkyItemIconSync iconSync)
+            SkyItemIconSync iconSync, IHttpClientFactory httpClientFactory)
         {
             this.scopeFactory = scopeFactory;
             this.config = config;
             this.logger = logger;
             this.iconSync = iconSync;
+            this.httpClientFactory = httpClientFactory;
         }
         /// <summary>
         /// Called by asp.net on startup
@@ -61,15 +67,7 @@ namespace Coflnet.Sky.Items.Services
                 await RewriteLegacySkycryptIconUrls(context, config["SKYCRYPT_BASE_URL"], logger);
             }
 
-            _ = Task.Run(async () =>
-            {
-                while (!stoppingToken.IsCancellationRequested)
-                {
-                    await PullItemsFromHypixelApi(stoppingToken);
-                    await BuildItemModifierCache();
-                    await Task.Delay(TimeSpan.FromHours(1));
-                }
-            });
+            var updates = RefreshResources(stoppingToken);
 
             var backoff = new ConsumeBackoff();
             var flipCons = ConsumeRetryLoop.RunAsync(
@@ -81,7 +79,7 @@ namespace Coflnet.Sky.Items.Services
 
             await UpdateAliases();
 
-            await flipCons;
+            await Task.WhenAll(flipCons, updates);
             logger.LogInformation("consuming ended");
         }
 
@@ -140,27 +138,46 @@ namespace Coflnet.Sky.Items.Services
             }
         }
 
-        private async Task PullItemsFromHypixelApi(CancellationToken cancellationToken)
+        private async Task RefreshResources(CancellationToken cancellationToken)
         {
-            try
+            var nextMaintenance = DateTimeOffset.MinValue;
+            while (!cancellationToken.IsCancellationRequested)
             {
-                logger.LogInformation("starting update from api");
-                var items = await DownloadFromApi();
+                bool hourly = DateTimeOffset.UtcNow >= nextMaintenance;
                 try
                 {
-                    await iconSync.SyncAsync(items, cancellationToken);
+                    await RefreshApiItems(hourly, cancellationToken);
                 }
-                catch (Exception e)
+                catch (Exception e) when (!cancellationToken.IsCancellationRequested)
                 {
-                    logger.LogError(e, "syncing Hypixel resource-pack icons");
+                    logger.LogError(e, "updating Hypixel item metadata");
                 }
-                // bazaar is loaded every time as no bazaar events are consumed
-                await LoadBazaar();
-                logger.LogInformation("loaded bazaar data");
-            }
-            catch (Exception e)
-            {
-                logger.LogError(e, "updating from api");
+                if (apiItems != null)
+                {
+                    try
+                    {
+                        await iconSync.SyncAsync(apiItems, cancellationToken);
+                    }
+                    catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        logger.LogError(e, "syncing Hypixel resource-pack icons");
+                    }
+                }
+                if (hourly)
+                {
+                    try
+                    {
+                        await LoadFireSales();
+                        await LoadBazaar();
+                    }
+                    catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        logger.LogError(e, "updating fire sale and bazaar items");
+                    }
+                    await BuildItemModifierCache();
+                    nextMaintenance = DateTimeOffset.UtcNow.AddHours(1);
+                }
+                await Task.Delay(TimeSpan.FromMinutes(10), cancellationToken);
             }
         }
 
@@ -266,12 +283,26 @@ namespace Coflnet.Sky.Items.Services
             return apiItems;
         }
 
-        private async Task<IReadOnlyCollection<Models.Hypixel.Item>> DownloadFromApi()
+        private async Task RefreshApiItems(bool hourly, CancellationToken cancellationToken)
         {
-            var client = new RestClient("https://api.hypixel.net");
-            var request = new RestRequest("/v2/resources/skyblock/items");
-            var responseJson = await client.ExecuteAsync(request);
-            var items = JsonConvert.DeserializeObject<Models.Hypixel.HypixelItems>(responseJson.Content);
+            if (!hourly && apiItems != null && !catalogLastModified.HasValue)
+                return;
+
+            using var client = httpClientFactory.CreateClient();
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.hypixel.net/v2/resources/skyblock/items");
+            if (!hourly)
+                request.Headers.IfModifiedSince = catalogLastModified;
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotModified)
+                return;
+            response.EnsureSuccessStatusCode();
+            var lastModified = response.Content.Headers.LastModified;
+            if (!hourly && lastModified.HasValue && lastModified == catalogLastModified)
+                return;
+
+            var items = JsonConvert.DeserializeObject<Models.Hypixel.HypixelItems>(await response.Content.ReadAsStringAsync(cancellationToken));
+            if (items?.Success != true || items.Items is not { Count: > 0 })
+                throw new InvalidOperationException("Hypixel returned an empty item catalog.");
             foreach (var batch in MoreLinq.Extensions.BatchExtension.Batch(items.Items, 30))
             {
                 using var scope = scopeFactory.CreateScope();
@@ -279,7 +310,14 @@ namespace Coflnet.Sky.Items.Services
                 await UpdateApiBatch(context, batch);
                 apiUpdateCount.Inc();
             }
+            apiItems = items.Items;
+            catalogLastModified = lastModified;
             logger.LogInformation("updated api items");
+        }
+
+        private async Task LoadFireSales()
+        {
+            using var client = new RestClient("https://api.hypixel.net");
             var fireSaleRequest = new RestRequest("/v2/skyblock/firesales");
             var fireSaleResponse = await client.ExecuteAsync(fireSaleRequest);
             var fireSaleItems = JsonConvert.DeserializeObject<Models.Hypixel.FireSaleResponse>(fireSaleResponse.Content);
@@ -301,7 +339,6 @@ namespace Coflnet.Sky.Items.Services
                 }
             }
             logger.LogInformation("Loaded {count} fire sale items", fireSaleItems.Sales.Count);
-            return items.Items;
         }
 
         private async Task UpdateApiBatch(ItemDbContext context, IEnumerable<Models.Hypixel.Item> batch)

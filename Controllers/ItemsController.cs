@@ -249,6 +249,10 @@ namespace Coflnet.Sky.Items.Controllers
                     .FirstOrDefaultAsync();
             if (res == null)
                 return null;
+            // Recheck placeholder metadata sooner than the usual one-hour item response.
+            if (preventUrlMigration && res.MinecraftType == "PAPER" && res.Tag != "PAPER"
+                && res.IconUrl?.StartsWith("https://static.coflnet.com/sky/icons/", StringComparison.Ordinal) != true)
+                Response.Headers.CacheControl = "public,max-age=300";
             FixNameIfNull(res);
             res.Name = ItemNames.SafeNameOrNull(res.Name);
             RemoveUnsafeNameModifiers(res);

@@ -37,6 +37,7 @@ public class ResourcePackIconExtractorTests
     [TestCase("""{"type":"select","cases":[{"when":["gui","ground"],"model":{"type":"model","model":"test:item/red"}}],"fallback":{"type":"model","model":"test:item/blue"}}""")]
     [TestCase("""{"type":"condition","on_false":{"type":"model","model":"test:item/red"},"on_true":{"type":"model","model":"test:item/blue"}}""")]
     [TestCase("""{"type":"range_dispatch","fallback":{"type":"model","model":"test:item/red"},"entries":[]}""")]
+    [TestCase("""{"type":"range_dispatch","entries":[{"threshold":1,"model":{"model":"test:item/blue"}},{"threshold":0,"model":{"model":"test:item/red"}}]}""")]
     public void SelectsTheStaticGuiModel(string model)
     {
         using var fixture = PackFixture.Create(model);

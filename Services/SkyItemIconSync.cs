@@ -7,7 +7,6 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Items.Models;
@@ -26,7 +25,9 @@ public sealed class SkyItemIconSync
     private readonly IServiceScopeFactory scopeFactory;
     private readonly IConfiguration configuration;
     private readonly ILogger<SkyItemIconSync> logger;
-    private string successfulSignature;
+    private Dictionary<string, string> syncedMappings = new(StringComparer.Ordinal);
+    private string syncedPackHash;
+    private IReadOnlyCollection<Models.Hypixel.Item> syncedItems;
 
     public SkyItemIconSync(
         IHttpClientFactory httpClientFactory,
@@ -42,6 +43,15 @@ public sealed class SkyItemIconSync
 
     public async Task SyncAsync(IReadOnlyCollection<Models.Hypixel.Item> apiItems, CancellationToken cancellationToken)
     {
+        using var client = httpClientFactory.CreateClient();
+        var packs = await client.GetFromJsonAsync<ResourcePacksResponse>(PacksUrl, cancellationToken);
+        var pack = packs?.Packs
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, "SkyBlock", StringComparison.OrdinalIgnoreCase))
+            ?.Versions.MaxBy(version => version.PackFormat)
+            ?? throw new InvalidDataException("Hypixel returned no SkyBlock resource pack.");
+        if (apiItems == syncedItems && pack.Hash == syncedPackHash)
+            return;
+
         var mappings = apiItems
             .Where(item => item.ItemModel?.StartsWith("hypixel_skyblock:", StringComparison.Ordinal) == true)
             .ToDictionary(item => item.Id, item => item.ItemModel, StringComparer.Ordinal);
@@ -51,17 +61,20 @@ public sealed class SkyItemIconSync
             return;
         }
 
-        var client = httpClientFactory.CreateClient();
-        var packs = await client.GetFromJsonAsync<ResourcePacksResponse>(PacksUrl, cancellationToken);
-        var pack = packs?.Packs
-            .FirstOrDefault(candidate => string.Equals(candidate.Id, "SkyBlock", StringComparison.OrdinalIgnoreCase))
-            ?.Versions.MaxBy(version => version.PackFormat)
-            ?? throw new InvalidDataException("Hypixel returned no SkyBlock resource pack.");
+        var changed = pack.Hash == syncedPackHash
+            ? mappings.Where(pair => syncedMappings.GetValueOrDefault(pair.Key) != pair.Value).ToDictionary()
+            : mappings;
+        if (changed.Count > 0)
+            await PublishIcons(client, pack, changed, cancellationToken);
 
-        var signature = ComputeSignature(pack.Hash, mappings);
-        if (signature == successfulSignature)
-            return;
+        syncedPackHash = pack.Hash;
+        syncedMappings = mappings;
+        syncedItems = apiItems;
+    }
 
+    private async Task PublishIcons(HttpClient client, ResourcePackVersion pack,
+        Dictionary<string, string> mappings, CancellationToken cancellationToken)
+    {
         var packBytes = await client.GetByteArrayAsync(pack.Url, cancellationToken);
         var actualHash = Convert.ToHexString(SHA1.HashData(packBytes)).ToLowerInvariant();
         if (!string.Equals(actualHash, pack.Hash, StringComparison.OrdinalIgnoreCase))
@@ -72,7 +85,18 @@ public sealed class SkyItemIconSync
         {
             var extractor = new ResourcePackIconExtractor(archive);
             foreach (var model in mappings.Values.Distinct(StringComparer.Ordinal))
-                renderedModels[model] = extractor.ExtractIcon(model);
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    renderedModels[model] = extractor.ExtractIcon(model);
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException
+                    or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+                {
+                    logger.LogWarning(e, "Skipping unusable item model {Model} from pack {Hash}", model, pack.Hash);
+                }
+            }
         }
 
         var failures = new ConcurrentBag<string>();
@@ -87,11 +111,11 @@ public sealed class SkyItemIconSync
             MaxDegreeOfParallelism = concurrency
         }, async (mapping, token) =>
         {
-            var (icon, animated) = renderedModels[mapping.Value];
-            if (icon == null)
+            if (!renderedModels.TryGetValue(mapping.Value, out var rendered) || rendered.Image == null)
                 return;
             try
             {
+                var (icon, animated) = rendered;
                 using var content = new ByteArrayContent(icon);
                 content.Headers.ContentType = new(animated ? "image/gif" : "image/png");
                 var key = $"sky/icons/{Uri.EscapeDataString(mapping.Key)}";
@@ -112,16 +136,7 @@ public sealed class SkyItemIconSync
         if (!failures.IsEmpty)
             throw new InvalidOperationException($"Failed to upload {failures.Count} resource-pack icons.");
 
-        successfulSignature = signature;
         logger.LogInformation("Synchronized {Count} Hypixel resource-pack icons from pack {Hash}", completed.Count, pack.Hash);
-    }
-
-    internal static string ComputeSignature(string packHash, IReadOnlyDictionary<string, string> mappings)
-    {
-        var value = new StringBuilder(packHash);
-        foreach (var mapping in mappings.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            value.Append('\n').Append(mapping.Key).Append('=').Append(mapping.Value);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value.ToString()))).ToLowerInvariant();
     }
 
     private async Task UpdateIconUrls(IReadOnlyDictionary<string, string> completed, CancellationToken cancellationToken)

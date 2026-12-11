@@ -152,10 +152,23 @@ public sealed class ResourcePackIconExtractor
             "model" => RenderModel(node.GetProperty("model").GetString(), defaultNamespace, selectFrame),
             "select" => RenderNode(SelectGuiModel(node), defaultNamespace, selectFrame),
             "condition" => RenderNode(node.GetProperty("on_false"), defaultNamespace, selectFrame),
-            "range_dispatch" => RenderNode(node.GetProperty("fallback"), defaultNamespace, selectFrame),
+            "range_dispatch" => RenderRangeModel(node, defaultNamespace, selectFrame),
             "composite" => Composite(node.GetProperty("models"), defaultNamespace, selectFrame),
             _ => throw new NotSupportedException($"Unsupported item model type '{type}'.")
         };
+    }
+
+    private SKBitmap RenderRangeModel(JsonElement node, string defaultNamespace, FrameSelector selectFrame)
+    {
+        if (node.TryGetProperty("fallback", out var fallback))
+            return RenderNode(fallback, defaultNamespace, selectFrame);
+
+        // A compass may cover its entire range with entries. Use its model at rest (value zero).
+        var entry = node.GetProperty("entries").EnumerateArray()
+            .Where(entry => entry.GetProperty("threshold").GetDouble() <= 0)
+            .OrderByDescending(entry => entry.GetProperty("threshold").GetDouble())
+            .FirstOrDefault();
+        return entry.ValueKind == JsonValueKind.Undefined ? null : RenderNode(entry.GetProperty("model"), defaultNamespace, selectFrame);
     }
 
     private static JsonElement SelectGuiModel(JsonElement node)
