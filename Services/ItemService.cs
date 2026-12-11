@@ -87,7 +87,7 @@ namespace Coflnet.Sky.Items.Services
                         occurences.AddOrUpdate((auction.Tag, "count", auction.Count.ToString()), k => 1, (k, v) => v + 1);
                         occurences.AddOrUpdate((auction.Tag, "tier", auction.Tier.ToString()), k => 1, (k, v) => v + 1);
                         var auctionName = GetName(auction);
-                        if (ItemNames.IsSafeItemName(auctionName))
+                        if (ItemNames.IsSafeItemName(auctionName) && auctionName != ItemNames.UpcomingSale)
                             occurences.AddOrUpdate((auction.Tag, "name", auctionName), k => 1, (k, v) => v + 1);
 
                         var descKey = (auction.Tag, auction.Context["lore"]);
@@ -208,7 +208,7 @@ namespace Coflnet.Sky.Items.Services
             }
         }
 
-        private async Task PerformUpdate(ConcurrentDictionary<(string, string, string), int> occurences, Dictionary<(string Tag, string Slug, string Value), Modifiers> toUpdate)
+        private async Task PerformUpdate(ConcurrentDictionary<(string Tag, string Slug, string Value), int> occurences, Dictionary<(string Tag, string Slug, string Value), Modifiers> toUpdate)
         {
             Console.WriteLine("toupdate size " + toUpdate.Count);
             foreach (var item in occurences)
@@ -217,7 +217,7 @@ namespace Coflnet.Sky.Items.Services
                 {
                     mod.FoundCount += item.Value;
                 }
-                else if (item.Key.Item2.EndsWith("uuid"))
+                else if (item.Key.Slug.EndsWith("uuid"))
                 {
                     // ignore uuids
                 }
@@ -226,17 +226,20 @@ namespace Coflnet.Sky.Items.Services
                     mod = new Modifiers()
                     {
                         FoundCount = 1,
-                        Item = await db.Items.Where(i => i.Tag == item.Key.Item1).FirstOrDefaultAsync(),
-                        Slug = item.Key.Item2,
-                        Value = item.Key.Item3.Truncate(150),
+                        Item = await db.Items.Where(i => i.Tag == item.Key.Tag).FirstOrDefaultAsync(),
+                        Slug = item.Key.Slug,
+                        Value = item.Key.Value.Truncate(150),
 
-                        Type = long.TryParse(item.Key.Item3, out _) ? Modifiers.DataType.LONG : Modifiers.DataType.STRING
+                        Type = long.TryParse(item.Key.Value, out _) ? Modifiers.DataType.LONG : Modifiers.DataType.STRING
                     };
                     db.Modifiers.Add(mod);
                     Console.WriteLine("added new val for " + item.Key);
-                    if (item.Key.Item3.Length > 150)
-                        logger.LogWarning($"Value {item.Key.Item3} way too long");
+                    if (item.Key.Value.Length > 150)
+                        logger.LogWarning($"Value {item.Key.Value} way too long");
                 }
+                if (item.Key.Slug == "name" && (NBT.IsPet(item.Key.Tag) || item.Key.Tag.StartsWith("PET_SKIN_", StringComparison.Ordinal))
+                    && ItemNames.ShouldReplaceName(mod.Item.Name, item.Key.Tag, item.Key.Value))
+                    mod.Item.Name = item.Key.Value;
             }
         }
 
@@ -245,10 +248,11 @@ namespace Coflnet.Sky.Items.Services
             var items = await db.Items.Where(i => tags.Contains(i.Tag)).Select(i => i.Tag).AsNoTracking().ToListAsync();
             foreach (var auction in auctions.ExceptBy(items, i => i.Tag))
             {
+                var name = NBT.IsPet(auction.Tag) ? ItemNames.RemovePetLevel(auction.ItemName) : auction.ItemName;
                 var item = new Models.Item()
                 {
                     Flags = ItemFlags.AUCTION,
-                    Name = ItemNames.IsSafeItemColumnName(auction.ItemName) ? auction.ItemName : null,
+                    Name = ItemNames.IsSafeItemColumnName(name) && name != ItemNames.UpcomingSale ? name : null,
                     Tag = auction.Tag,
                     Tier = auction.Tier
                 };

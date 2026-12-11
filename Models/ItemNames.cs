@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Text.RegularExpressions;
 
 namespace Coflnet.Sky.Items.Models;
 
@@ -19,6 +20,11 @@ public static class ItemNames
     /// Length of the varchar(80) Items.Name column.
     /// </summary>
     public const int NameColumnLength = 80;
+
+    public const string UpcomingSale = "UPCOMING SALE";
+
+    internal static string RemovePetLevel(string name) =>
+        name == null ? null : Regex.Replace(name, @"\[Lvl \d{1,3}\] ", "").Trim();
 
     private static readonly char[] ForbiddenChars = ['<', '>', '`', '\\'];
 
@@ -55,4 +61,37 @@ public static class ItemNames
         m.Value != null && m.Value.Length <= MaxLength
         && !m.Value.Contains("<") && !m.Value.Contains(">")
         && !m.Value.Contains("`") && !m.Value.Contains("\\");
+
+    /// <summary>
+    /// Matches a missing name or the literal uppercase tag. Case matters because names such as
+    /// "Hyperion" would otherwise be replaced by names from reforged auctions.
+    /// </summary>
+    internal static bool LooksLikeTag(string name, string tag)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return true;
+        if (string.IsNullOrEmpty(tag))
+            return false;
+        return string.Equals(name.Trim().Replace(' ', '_'), tag.Trim(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Decides whether a newly seen (already cleaned) name should be stored: only in place of a
+    /// missing name, the fire-sale menu label, or a tag placeholder, and never a "name" that is itself just the raw
+    /// tag ("FACTION_RABBIT_MOCKTAIL", "Faction_Rabbit_Mocktail"). A capitalised name without
+    /// underscores is accepted even if it equals the tag once case is ignored ("Hyperion").
+    /// </summary>
+    internal static bool ShouldReplaceName(string currentName, string tag, string sanitizedNewName)
+    {
+        if (!IsSafeItemColumnName(sanitizedNewName) || sanitizedNewName == UpcomingSale || IsRawTag(sanitizedNewName, tag))
+            return false;
+        return currentName == UpcomingSale || LooksLikeTag(currentName, tag);
+    }
+
+    private static bool IsRawTag(string newName, string tag)
+    {
+        if (!string.Equals(newName, tag, StringComparison.OrdinalIgnoreCase))
+            return false;
+        return newName.Contains('_') || !newName.Any(char.IsLower) || !newName.Any(char.IsUpper);
+    }
 }

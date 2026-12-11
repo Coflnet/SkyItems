@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Items.Models;
 using Coflnet.Sky.Items.Services;
@@ -183,7 +187,7 @@ public class ItemsControllerTests
     {
         var sanitized = ItemsController.SanitizeItemName("§aFaction Rabbit Mocktail");
 
-        Assert.That(ItemsController.ShouldReplaceName("FACTION_RABBIT_MOCKTAIL", "FACTION_RABBIT_MOCKTAIL", sanitized), Is.True);
+        Assert.That(ItemNames.ShouldReplaceName("FACTION_RABBIT_MOCKTAIL", "FACTION_RABBIT_MOCKTAIL", sanitized), Is.True);
     }
 
     [Test]
@@ -191,7 +195,7 @@ public class ItemsControllerTests
     {
         var sanitized = ItemsController.SanitizeItemName("§aFaction Rabbit Mocktail");
 
-        Assert.That(ItemsController.ShouldReplaceName("Rabbit's Special Mocktail", "FACTION_RABBIT_MOCKTAIL", sanitized), Is.False);
+        Assert.That(ItemNames.ShouldReplaceName("Rabbit's Special Mocktail", "FACTION_RABBIT_MOCKTAIL", sanitized), Is.False);
     }
 
     /// <summary>
@@ -207,8 +211,8 @@ public class ItemsControllerTests
     {
         var raw = ItemsController.SanitizeItemName(displayName);
 
-        Assert.That(ItemsController.ShouldReplaceName(current, tag, raw), Is.False);
-        Assert.That(ItemsController.ShouldReplaceName(current, tag, ItemsController.ImproveName(raw, tag)), Is.False);
+        Assert.That(ItemNames.ShouldReplaceName(current, tag, raw), Is.False);
+        Assert.That(ItemNames.ShouldReplaceName(current, tag, ItemsController.ImproveName(raw, tag)), Is.False);
     }
 
     [TestCase("HYPERION", "HYPERION", "§6Withered Hyperion §6✪§6✪§6✪§6✪§6✪", "Hyperion")]
@@ -220,7 +224,7 @@ public class ItemsControllerTests
         var cleaned = ItemsController.ImproveName(ItemsController.SanitizeItemName(displayName), tag);
 
         Assert.That(cleaned, Is.EqualTo(expected));
-        Assert.That(ItemsController.ShouldReplaceName(current, tag, cleaned), Is.True);
+        Assert.That(ItemNames.ShouldReplaceName(current, tag, cleaned), Is.True);
     }
 
     [TestCase("HYPERION")]
@@ -229,7 +233,7 @@ public class ItemsControllerTests
     {
         var tag = newName.ToUpper();
 
-        Assert.That(ItemsController.ShouldReplaceName(tag, tag, newName), Is.False);
+        Assert.That(ItemNames.ShouldReplaceName(tag, tag, newName), Is.False);
     }
 
     [TestCase("Withered Hyperion ✪✪✪✪✪", "HYPERION", "Hyperion")]
@@ -252,14 +256,14 @@ public class ItemsControllerTests
     {
         var sanitized = ItemsController.SanitizeItemName("§aFaction Rabbit Mocktail");
 
-        Assert.That(ItemsController.ShouldReplaceName(null, "FACTION_RABBIT_MOCKTAIL", sanitized), Is.True);
+        Assert.That(ItemNames.ShouldReplaceName(null, "FACTION_RABBIT_MOCKTAIL", sanitized), Is.True);
     }
 
     [Test]
     public void ShouldReplaceNameIgnoresSanitizedNameThatIsJustTheTag()
     {
-        Assert.That(ItemsController.ShouldReplaceName(null, "FACTION_RABBIT_MOCKTAIL", "Faction_Rabbit_Mocktail"), Is.False);
-        Assert.That(ItemsController.ShouldReplaceName(null, "FACTION_RABBIT_MOCKTAIL", ""), Is.False);
+        Assert.That(ItemNames.ShouldReplaceName(null, "FACTION_RABBIT_MOCKTAIL", "Faction_Rabbit_Mocktail"), Is.False);
+        Assert.That(ItemNames.ShouldReplaceName(null, "FACTION_RABBIT_MOCKTAIL", ""), Is.False);
     }
 
     [Test]
@@ -582,6 +586,67 @@ public class ItemsControllerTests
                 await controller.GetItemInfo("SOGGY_SKULL", preventUrlMigration: true);
                 Assert.That(controller.Response.Headers.CacheControl.ToString(), Is.EqualTo(expectedCache));
             });
+
+    [Test]
+    public Task StoredAndNewAuctionPetsHaveLevelFreeItemNames() =>
+        WithSeededContext(db =>
+        {
+            db.Items.Add(new Item { Tag = "PET_COPPER_GOLEM", Name = "[Lvl 16] Copper Golem" });
+            db.Items.Add(new Item { Tag = "PET_SKIN_PENGUIN_SLED", Name = ItemNames.UpcomingSale });
+        }, async (db, controller) =>
+        {
+            Assert.That((await controller.GetItemInfo("PET_COPPER_GOLEM")).Name, Is.EqualTo("Copper Golem"));
+            await BaseBackgroundService.RepairPetNames(db);
+            Assert.That((await controller.GetAllItems()).Single(i => i.Tag == "PET_COPPER_GOLEM").Name, Is.EqualTo("Copper Golem"));
+            var service = new ItemService(db, NullLogger<ItemService>.Instance, new ItemMetaStorage());
+            static Core.SaveAuction Auction(string tag, string name) => new()
+            {
+                Tag = tag, ItemName = name, NbtData = new(new fNbt.Tags.NbtCompound("")),
+                Enchantments = [], Context = new() { ["lore"] = "description" }
+            };
+            await service.AddItemDetailsForAuctions([Auction("PET_BEE", "[Lvl 100] Bee"),
+                Auction("PET_SKIN_PENGUIN_SLED", "Sled Penguin Skin")]);
+            Assert.That((await controller.GetItemInfo("PET_BEE")).Name, Is.EqualTo("Bee"));
+            Assert.That((await controller.GetItemInfo("PET_SKIN_PENGUIN_SLED")).Name, Is.EqualTo("Sled Penguin Skin"));
+        });
+
+    [TestCase("PET_SKIN_PENGUIN_SLED", "§6Sled Penguin Skin", "Sled Penguin Skin")]
+    [TestCase("WRONG_TAG", "§6Sled Penguin Skin", null)]
+    [TestCase("PET_SKIN_PENGUIN_SLED", "§6UPCOMING SALE", null)]
+    [TestCase("PET_SKIN_PENGUIN_SLED", "<bad>", null)]
+    public Task FireSaleSkinRecoversBeforeAnAuction(string catalogTag, string displayName, string expected) =>
+        WithSeededContext(db => db.Items.Add(new Item
+        {
+            Tag = "PET_SKIN_PENGUIN_SLED", Flags = ItemFlags.FIRESALE, Name = ItemNames.UpcomingSale,
+            IconUrl = "https://example.test/skin"
+        }), async (db, controller) =>
+        {
+            const string tag = "PET_SKIN_PENGUIN_SLED";
+            Assert.That((await controller.ItemsWithoutIcon()).Select(i => i.Tag), Does.Contain(tag));
+            using var handler = new SkinCatalogHandler(catalogTag, displayName);
+            using var client = new HttpClient(handler);
+            await BaseBackgroundService.RefreshFireSaleSkinNames(db, client, NullLogger.Instance, default);
+            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(expected ?? tag));
+            if (expected != null)
+            {
+                await BaseBackgroundService.RefreshFireSaleSkinNames(db, client, NullLogger.Instance, default);
+                Assert.That(handler.Requests, Is.EqualTo(1));
+            }
+        });
+
+    private sealed class SkinCatalogHandler(string tag, string name) : HttpMessageHandler
+    {
+        public int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Assert.That(request.RequestUri.AbsolutePath, Does.EndWith("/items/PET_SKIN_PENGUIN_SLED.json"));
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { internalname = tag, displayname = name })
+            });
+        }
+    }
 
     private static async Task WithSeededContext(Action<ItemDbContext> seed, Func<ItemDbContext, ItemsController, Task> body)
     {

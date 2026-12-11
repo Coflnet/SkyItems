@@ -191,7 +191,7 @@ namespace Coflnet.Sky.Items.Controllers
                 noSpecialChars = Core.ItemReferences.RemoveReforgesAndLevel(noSpecialChars);
             if (tag.StartsWith("STARRED_"))
                 noSpecialChars = "⚚ " + noSpecialChars;
-            return System.Text.RegularExpressions.Regex.Replace(noSpecialChars, @"\[Lvl \d{1,3}\] ", "").Trim(); ;
+            return ItemNames.RemovePetLevel(noSpecialChars);
         }
 
         /// <summary>
@@ -276,7 +276,7 @@ namespace Coflnet.Sky.Items.Controllers
         {
             var items = await context.Items.Where(i =>
                     (i.IconUrl == null && (i.MinecraftType == null || i.MinecraftType == "SKULL_ITEM"))
-                    || i.Name == null || i.Name == "" || i.Name == i.Tag)
+                    || i.Name == null || i.Name == "" || i.Name == i.Tag || i.Name == ItemNames.UpcomingSale)
                 .AsNoTracking()
                 .ToListAsync();
             foreach (var item in items)
@@ -320,7 +320,7 @@ namespace Coflnet.Sky.Items.Controllers
                 logger.LogWarning("Rejected name longer than the name column for {tag}", itemTag);
                 sanitizedName = null;
             }
-            if (ShouldReplaceName(item.Name, itemTag, sanitizedName))
+            if (ItemNames.ShouldReplaceName(item.Name, itemTag, sanitizedName))
             {
                 item.Name = sanitizedName;
                 logger.LogInformation("Updated name for " + itemTag + " to " + item.Name);
@@ -328,7 +328,6 @@ namespace Coflnet.Sky.Items.Controllers
             }
             if (!changed)
                 return;
-            context.Update(item);
             await context.SaveChangesAsync();
         }
 
@@ -357,42 +356,6 @@ namespace Coflnet.Sky.Items.Controllers
             if (string.IsNullOrEmpty(name))
                 return null;
             return ItemNames.IsSafeItemName(name) ? name : null;
-        }
-
-        /// <summary>
-        /// Whether the currently stored <paramref name="name"/> is only a placeholder: missing, or the
-        /// tag itself (upper case, spaces allowed in place of underscores). Every other name is a real one,
-        /// usually from the hypixel api, and is never overwritten - also not "Hyperion", which equals its
-        /// tag once case is ignored (true for about 3200 items) and used to be replaced by reforged
-        /// display names like "Withered Hyperion ✪✪✪✪✪".
-        /// </summary>
-        internal static bool LooksLikeTag(string name, string tag)
-        {
-            if (string.IsNullOrWhiteSpace(name))
-                return true;
-            if (string.IsNullOrEmpty(tag))
-                return false;
-            return string.Equals(name.Trim().Replace(' ', '_'), tag.Trim(), StringComparison.Ordinal);
-        }
-
-        /// <summary>
-        /// Decides whether a newly seen (already cleaned) name should be stored: only in place of a
-        /// placeholder (see <see cref="LooksLikeTag"/>), and never a "name" that is itself just the raw
-        /// tag ("FACTION_RABBIT_MOCKTAIL", "Faction_Rabbit_Mocktail"). A capitalised name without
-        /// underscores is accepted even if it equals the tag once case is ignored ("Hyperion").
-        /// </summary>
-        internal static bool ShouldReplaceName(string currentName, string tag, string sanitizedNewName)
-        {
-            if (string.IsNullOrEmpty(sanitizedNewName) || IsRawTag(sanitizedNewName, tag))
-                return false;
-            return LooksLikeTag(currentName, tag);
-        }
-
-        private static bool IsRawTag(string newName, string tag)
-        {
-            if (!string.Equals(newName, tag, StringComparison.OrdinalIgnoreCase))
-                return false;
-            return newName.Contains('_') || !newName.Any(char.IsLower) || !newName.Any(char.IsUpper);
         }
 
         [HttpGet]
@@ -457,10 +420,12 @@ namespace Coflnet.Sky.Items.Controllers
 
         private static void FixNameIfNull(Item res)
         {
-            if (!ItemNames.IsSafeItemName(res.Name))
-                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && ItemNames.IsSafeItemName(m.Value))
+            if (!ItemNames.IsSafeItemName(res.Name) || res.Name == ItemNames.UpcomingSale)
+                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && m.Value != ItemNames.UpcomingSale && ItemNames.IsSafeItemName(m.Value))
                         .OrderByDescending(m => m.FoundCount)
                         .Select(m => m.Value).FirstOrDefault();
+            if (Core.NBT.IsPet(res.Tag))
+                res.Name = ItemNames.RemovePetLevel(res.Name);
         }
 
         private static void RemoveUnsafeNameModifiers(Item res)

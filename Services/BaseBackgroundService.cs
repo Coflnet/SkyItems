@@ -167,7 +167,7 @@ namespace Coflnet.Sky.Items.Services
                 {
                     try
                     {
-                        await LoadFireSales();
+                        await LoadFireSales(cancellationToken);
                         await LoadBazaar();
                     }
                     catch (Exception e) when (!cancellationToken.IsCancellationRequested)
@@ -315,11 +315,11 @@ namespace Coflnet.Sky.Items.Services
             logger.LogInformation("updated api items");
         }
 
-        private async Task LoadFireSales()
+        private async Task LoadFireSales(CancellationToken cancellationToken)
         {
             using var client = new RestClient("https://api.hypixel.net");
             var fireSaleRequest = new RestRequest("/v2/skyblock/firesales");
-            var fireSaleResponse = await client.ExecuteAsync(fireSaleRequest);
+            var fireSaleResponse = await client.ExecuteAsync(fireSaleRequest, cancellationToken);
             var fireSaleItems = JsonConvert.DeserializeObject<Models.Hypixel.FireSaleResponse>(fireSaleResponse.Content);
             foreach (var sale in fireSaleItems.Sales)
             {
@@ -331,14 +331,51 @@ namespace Coflnet.Sky.Items.Services
                     item = new Models.Item()
                     {
                         Tag = sale.ItemId,
-                        Flags = ItemFlags.FIRESALE | ItemFlags.AUCTION,
+                        Flags = ItemFlags.AUCTION,
                         FirstSeen = DateTimeOffset.FromUnixTimeMilliseconds(sale.Start).UtcDateTime
                     };
                     context.Add(item);
-                    await context.SaveChangesAsync();
                 }
+                item.Flags |= ItemFlags.FIRESALE;
+                await context.SaveChangesAsync(cancellationToken);
             }
             logger.LogInformation("Loaded {count} fire sale items", fireSaleItems.Sales.Count);
+
+            using var nameScope = scopeFactory.CreateScope();
+            using var catalog = httpClientFactory.CreateClient();
+            catalog.Timeout = TimeSpan.FromSeconds(5);
+            await RefreshFireSaleSkinNames(nameScope.ServiceProvider.GetRequiredService<ItemDbContext>(), catalog, logger, cancellationToken);
+        }
+
+        internal static async Task RefreshFireSaleSkinNames(ItemDbContext context, HttpClient catalog, ILogger logger, CancellationToken token)
+        {
+            // Fire-sale announcements contain only the tag. A skin can have a catalog name before its first auction.
+            var pending = context.Items.Where(i => i.Tag.StartsWith("PET_SKIN_")
+                && (i.Name == ItemNames.UpcomingSale || (i.Flags.HasFlag(ItemFlags.FIRESALE)
+                    && (i.Name == null || i.Name == "" || i.Name == i.Tag))));
+            var tags = await pending.Select(i => i.Tag).ToListAsync(token);
+            foreach (var tag in tags)
+            {
+                try
+                {
+                    var url = $"https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items/{Uri.EscapeDataString(tag)}.json";
+                    using var response = await catalog.GetAsync(url, token);
+                    if (response.StatusCode == HttpStatusCode.NotFound)
+                        continue;
+                    response.EnsureSuccessStatusCode();
+                    var entry = JsonConvert.DeserializeAnonymousType(await response.Content.ReadAsStringAsync(token),
+                        new { internalname = "", displayname = "" });
+                    if (entry?.internalname != tag)
+                        continue;
+                    var name = ItemsController.SanitizeItemName(entry.displayname);
+                    if (ItemNames.ShouldReplaceName(null, tag, name))
+                        await pending.Where(i => i.Tag == tag).ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, name), token);
+                }
+                catch (Exception e) when (!token.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or JsonException)
+                {
+                    logger.LogWarning(e, "Could not load the catalog name for {Tag}", tag);
+                }
+            }
         }
 
         private async Task UpdateApiBatch(ItemDbContext context, IEnumerable<Models.Hypixel.Item> batch)
@@ -709,7 +746,9 @@ namespace Coflnet.Sky.Items.Services
         /// </summary>
         internal static bool ApplyApiName(Models.Item match, string apiName)
         {
-            if (!ItemNames.IsSafeItemName(apiName))
+            if (NBT.IsPet(match.Tag))
+                apiName = ItemNames.RemovePetLevel(apiName);
+            if (!ItemNames.IsSafeItemName(apiName) || apiName == ItemNames.UpcomingSale)
                 return false;
             if (!match.Tag.StartsWith("PET_SKIN"))
             // they name pet skins without spaces different from what they are called in game so this is assigned through ah sales
@@ -794,6 +833,28 @@ namespace Coflnet.Sky.Items.Services
             }
         }
 
+        internal static async Task RepairPetNames(ItemDbContext context)
+        {
+            var candidates = await context.Items.Where(i => i.Tag.StartsWith("PET_")
+                    && (i.Name == null || i.Name.StartsWith("[Lvl ")))
+                .Select(i => new
+                {
+                    Item = i,
+                    Observed = i.Modifiers.Where(m => m.Slug == "name" && m.Value != ItemNames.UpcomingSale)
+                        .AsQueryable().Where(ItemNames.ModifierValueLooksSafe)
+                        .OrderByDescending(m => m.FoundCount).ThenBy(m => m.Id).Select(m => m.Value).FirstOrDefault()
+                }).ToListAsync();
+            foreach (var row in candidates)
+            {
+                if (!NBT.IsPet(row.Item.Tag))
+                    continue;
+                var name = ItemNames.RemovePetLevel(row.Item.Name ?? row.Observed);
+                if (ItemNames.IsSafeItemColumnName(name))
+                    row.Item.Name = name;
+            }
+            await context.SaveChangesAsync();
+        }
+
         /// <summary>
         /// Clears differences between old and new db
         /// some tags were set to 0 for an unkown reason
@@ -804,6 +865,7 @@ namespace Coflnet.Sky.Items.Services
         {
             Console.WriteLine("fixing items");
             await CleanUnsafeNames(context, logger);
+            await RepairPetNames(context);
             using (var db = new HypixelContext())
             {
                 //var items = await db.Items.ToListAsync();
@@ -831,15 +893,6 @@ namespace Coflnet.Sky.Items.Services
                 var englishRegex = new System.Text.RegularExpressions.Regex("^[a-zA-Z0-9 ]*$");
                 foreach (var item in newItems)
                 {
-                    if (item.Tag.StartsWith("PET_") && !item.Tag.StartsWith("PET_ITEM") && !item.Tag.StartsWith("PET_SKIN"))
-                    {
-                        if (item.Name != null)
-                        {
-                            item.Name = null;
-                            Console.WriteLine($"throwing away name for {item.Tag} {item.Name}");
-                            context.Update(item);
-                        }
-                    }
                     var previousCategory = item.Category;
                     AssignCategory(item);
                     if (previousCategory != item.Category)
