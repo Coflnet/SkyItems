@@ -1,10 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Items.Models;
 using Coflnet.Sky.Items.Services;
@@ -610,43 +606,23 @@ public class ItemsControllerTests
             Assert.That((await controller.GetItemInfo("PET_SKIN_PENGUIN_SLED")).Name, Is.EqualTo("Sled Penguin Skin"));
         });
 
-    [TestCase("PET_SKIN_PENGUIN_SLED", "§6Sled Penguin Skin", "Sled Penguin Skin")]
-    [TestCase("WRONG_TAG", "§6Sled Penguin Skin", null)]
-    [TestCase("PET_SKIN_PENGUIN_SLED", "§6UPCOMING SALE", null)]
-    [TestCase("PET_SKIN_PENGUIN_SLED", "<bad>", null)]
-    public Task FireSaleSkinRecoversBeforeAnAuction(string catalogTag, string displayName, string expected) =>
+    [Test]
+    public Task FireSaleSkinWithIconIsListedUntilRealNameIsPosted() =>
         WithSeededContext(db => db.Items.Add(new Item
         {
             Tag = "PET_SKIN_PENGUIN_SLED", Flags = ItemFlags.FIRESALE, Name = ItemNames.UpcomingSale,
             IconUrl = "https://example.test/skin"
-        }), async (db, controller) =>
+        }), async (_, controller) =>
         {
             const string tag = "PET_SKIN_PENGUIN_SLED";
             Assert.That((await controller.ItemsWithoutIcon()).Select(i => i.Tag), Does.Contain(tag));
-            using var handler = new SkinCatalogHandler(catalogTag, displayName);
-            using var client = new HttpClient(handler);
-            await BaseBackgroundService.RefreshFireSaleSkinNames(db, client, NullLogger.Instance, default);
-            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(expected ?? tag));
-            if (expected != null)
-            {
-                await BaseBackgroundService.RefreshFireSaleSkinNames(db, client, NullLogger.Instance, default);
-                Assert.That(handler.Requests, Is.EqualTo(1));
-            }
-        });
+            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(tag));
 
-    private sealed class SkinCatalogHandler(string tag, string name) : HttpMessageHandler
-    {
-        public int Requests;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
-        {
-            Assert.That(request.RequestUri.AbsolutePath, Does.EndWith("/items/PET_SKIN_PENGUIN_SLED.json"));
-            Requests++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = JsonContent.Create(new { internalname = tag, displayname = name })
-            });
-        }
-    }
+            await controller.SetTextureForItem(tag, null, "§6Sled Penguin Skin");
+
+            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo("Sled Penguin Skin"));
+            Assert.That((await controller.ItemsWithoutIcon()).Select(i => i.Tag), Does.Not.Contain(tag));
+        });
 
     private static async Task WithSeededContext(Action<ItemDbContext> seed, Func<ItemDbContext, ItemsController, Task> body)
     {

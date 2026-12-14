@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 using Confluent.Kafka;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Coflnet.Sky.Items.Controllers;
 using Coflnet.Sky.Core;
 using System;
 using Newtonsoft.Json;
@@ -340,42 +339,6 @@ namespace Coflnet.Sky.Items.Services
                 await context.SaveChangesAsync(cancellationToken);
             }
             logger.LogInformation("Loaded {count} fire sale items", fireSaleItems.Sales.Count);
-
-            using var nameScope = scopeFactory.CreateScope();
-            using var catalog = httpClientFactory.CreateClient();
-            catalog.Timeout = TimeSpan.FromSeconds(5);
-            await RefreshFireSaleSkinNames(nameScope.ServiceProvider.GetRequiredService<ItemDbContext>(), catalog, logger, cancellationToken);
-        }
-
-        internal static async Task RefreshFireSaleSkinNames(ItemDbContext context, HttpClient catalog, ILogger logger, CancellationToken token)
-        {
-            // Fire-sale announcements contain only the tag. A skin can have a catalog name before its first auction.
-            var pending = context.Items.Where(i => i.Tag.StartsWith("PET_SKIN_")
-                && (i.Name == ItemNames.UpcomingSale || (i.Flags.HasFlag(ItemFlags.FIRESALE)
-                    && (i.Name == null || i.Name == "" || i.Name == i.Tag))));
-            var tags = await pending.Select(i => i.Tag).ToListAsync(token);
-            foreach (var tag in tags)
-            {
-                try
-                {
-                    var url = $"https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items/{Uri.EscapeDataString(tag)}.json";
-                    using var response = await catalog.GetAsync(url, token);
-                    if (response.StatusCode == HttpStatusCode.NotFound)
-                        continue;
-                    response.EnsureSuccessStatusCode();
-                    var entry = JsonConvert.DeserializeAnonymousType(await response.Content.ReadAsStringAsync(token),
-                        new { internalname = "", displayname = "" });
-                    if (entry?.internalname != tag)
-                        continue;
-                    var name = ItemsController.SanitizeItemName(entry.displayname);
-                    if (ItemNames.ShouldReplaceName(null, tag, name))
-                        await pending.Where(i => i.Tag == tag).ExecuteUpdateAsync(set => set.SetProperty(i => i.Name, name), token);
-                }
-                catch (Exception e) when (!token.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or JsonException)
-                {
-                    logger.LogWarning(e, "Could not load the catalog name for {Tag}", tag);
-                }
-            }
         }
 
         private async Task UpdateApiBatch(ItemDbContext context, IEnumerable<Models.Hypixel.Item> batch)
