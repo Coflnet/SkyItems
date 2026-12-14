@@ -1,15 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Items.Models;
 using Coflnet.Sky.Items.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
@@ -236,12 +235,24 @@ public class ItemsControllerTests
         Assert.That(ItemNames.ShouldReplaceName(tag, tag, newName), Is.False);
     }
 
+    [TestCase("UPCOMING SALE")]
+    [TestCase("EXCLUSIVE ITEM")]
+    [TestCase("§6§lEXCLUSIVE §eITEM")]
+    public void ShouldReplaceNameRejectsFireSaleLabels(string displayName)
+    {
+        var cleaned = ItemsController.SanitizeItemName(displayName);
+
+        Assert.That(ItemNames.ShouldReplaceName(null, "PET_SKIN_HEDGEHOG_STRAWBERRY", cleaned), Is.False);
+    }
+
     [TestCase("Withered Hyperion ✪✪✪✪✪", "HYPERION", "Hyperion")]
     [TestCase("Suspicious Scylla ✪✪✪✪✪➋", "SCYLLA", "Scylla")]
     [TestCase("Fair Cleaver", "CLEAVER", "Cleaver")]
     [TestCase("Wise Dragon Helmet ✪", "WISE_DRAGON_HELMET", "Wise Dragon Helmet")]
     [TestCase("Strong Dragon Chestplate", "STRONG_DRAGON_CHESTPLATE", "Strong Dragon Chestplate")]
     [TestCase("[Lvl 100] Bee", "PET_BEE", "Bee")]
+    [TestCase("Pretty Rabbit Skin ✪", "PET_SKIN_RABBIT", "Pretty Rabbit Skin")]
+    [TestCase("Fortified Silverfish Skin ✪", "PET_SKIN_SILVERFISH", "Fortified Silverfish Skin")]
     [TestCase("⚚ Heroic Shadow Fury ✪✪", "STARRED_SHADOW_FURY", "⚚ Shadow Fury")]
     [TestCase("⚚ Shadow Fury", "STARRED_SHADOW_FURY", "⚚ Shadow Fury")]
     [TestCase("Faction Rabbit Mocktail", "FACTION_RABBIT_MOCKTAIL", "Faction Rabbit Mocktail")]
@@ -396,6 +407,15 @@ public class ItemsControllerTests
             Assert.That(item.Name, Is.EqualTo("Old Name"));
             Assert.That(item.Modifiers, Is.Empty);
         });
+    }
+
+    [Test]
+    public void ApplyApiNameSkipsTheExclusiveItemLabel()
+    {
+        var item = new Item { Tag = "PET_SKIN_HEDGEHOG_STRAWBERRY", Modifiers = new HashSet<Modifiers>() };
+
+        Assert.That(BaseBackgroundService.ApplyApiName(item, "EXCLUSIVE ITEM"), Is.False);
+        Assert.That(item.Modifiers, Is.Empty);
     }
 
     [Test]
@@ -587,6 +607,12 @@ public class ItemsControllerTests
                 Assert.That(controller.Response.Headers.CacheControl.ToString(), Is.EqualTo(expectedCache));
             });
 
+    private static Core.SaveAuction Auction(string tag, string name) => new()
+    {
+        Tag = tag, ItemName = name, NbtData = new(new fNbt.Tags.NbtCompound("")),
+        Enchantments = [], Context = new() { ["lore"] = "description" }
+    };
+
     [Test]
     public Task StoredAndNewAuctionPetsHaveLevelFreeItemNames() =>
         WithSeededContext(db =>
@@ -599,71 +625,191 @@ public class ItemsControllerTests
             await BaseBackgroundService.RepairPetNames(db);
             Assert.That((await controller.GetAllItems()).Single(i => i.Tag == "PET_COPPER_GOLEM").Name, Is.EqualTo("Copper Golem"));
             var service = new ItemService(db, NullLogger<ItemService>.Instance, new ItemMetaStorage());
-            static Core.SaveAuction Auction(string tag, string name) => new()
-            {
-                Tag = tag, ItemName = name, NbtData = new(new fNbt.Tags.NbtCompound("")),
-                Enchantments = [], Context = new() { ["lore"] = "description" }
-            };
             await service.AddItemDetailsForAuctions([Auction("PET_BEE", "[Lvl 100] Bee"),
                 Auction("PET_SKIN_PENGUIN_SLED", "Sled Penguin Skin")]);
             Assert.That((await controller.GetItemInfo("PET_BEE")).Name, Is.EqualTo("Bee"));
             Assert.That((await controller.GetItemInfo("PET_SKIN_PENGUIN_SLED")).Name, Is.EqualTo("Sled Penguin Skin"));
         });
 
-    [TestCase("PET_SKIN_PENGUIN_SLED", "§6Sled Penguin Skin", "Sled Penguin Skin")]
-    [TestCase("WRONG_TAG", "§6Sled Penguin Skin", null)]
-    [TestCase("PET_SKIN_PENGUIN_SLED", "§6UPCOMING SALE", null)]
-    [TestCase("PET_SKIN_PENGUIN_SLED", "<bad>", null)]
-    public Task FireSaleSkinRecoversBeforeAnAuction(string catalogTag, string displayName, string expected) =>
+    [Test]
+    public Task AuctionAndPetRepairIgnoreExclusiveItemLabels() =>
         WithSeededContext(db => db.Items.Add(new Item
         {
-            Tag = "PET_SKIN_PENGUIN_SLED", Flags = ItemFlags.FIRESALE, Name = ItemNames.UpcomingSale,
-            IconUrl = "https://example.test/skin"
-        }), async (db, controller) =>
+            Tag = "PET_BEE",
+            Modifiers = new HashSet<Modifiers> { new Modifiers { Slug = "name", Value = "EXCLUSIVE ITEM" } }
+        }), async (db, _) =>
         {
-            const string tag = "PET_SKIN_PENGUIN_SLED";
-            Assert.That((await controller.ItemsWithoutIcon()).Select(i => i.Tag), Does.Contain(tag));
-            using var handler = new SkinCatalogHandler(catalogTag, displayName);
-            using var client = new HttpClient(handler);
-            await BaseBackgroundService.RefreshFireSaleSkinNames(db, client, NullLogger.Instance, default);
-            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(expected ?? tag));
-            if (expected != null)
-            {
-                await BaseBackgroundService.RefreshFireSaleSkinNames(db, client, NullLogger.Instance, default);
-                Assert.That(handler.Requests, Is.EqualTo(1));
-            }
+            await BaseBackgroundService.RepairPetNames(db);
+            Assert.That(db.Items.Single().Name, Is.Null);
+
+            var service = new ItemService(db, NullLogger<ItemService>.Instance, new ItemMetaStorage());
+            const string tag = "PET_SKIN_HEDGEHOG_STRAWBERRY";
+            await service.AddItemDetailsForAuctions([Auction(tag, "EXCLUSIVE ITEM")]);
+            Assert.That(db.Items.Single(i => i.Tag == tag).Name, Is.Null);
+            Assert.That(db.Modifiers.Any(m => m.Item.Tag == tag && m.Slug == "name"), Is.False);
         });
 
-    private sealed class SkinCatalogHandler(string tag, string name) : HttpMessageHandler
-    {
-        public int Requests;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    [TestCase("PET_SKIN_PENGUIN_SLED", "UPCOMING SALE", "Sled Penguin Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "EXCLUSIVE ITEM", "Strawberry Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "Fire Sale", "Strawberry Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "§6§lFi§6re Sale", "Strawberry Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "!unavailable", "Strawberry Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "§6!unavailable", "Strawberry Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "!invalid", "Strawberry Hedgehog Skin")]
+    public Task FireSaleSkinWithIconIsListedUntilRealNameIsPosted(string tag, string label, string name) =>
+        WithSeededContext(db => db.Items.Add(new Item
         {
-            Assert.That(request.RequestUri.AbsolutePath, Does.EndWith("/items/PET_SKIN_PENGUIN_SLED.json"));
-            Requests++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            Tag = tag, Flags = ItemFlags.FIRESALE, Name = label,
+            Modifiers = new HashSet<Modifiers> { new Modifiers { Slug = "name", Value = label } },
+            IconUrl = "https://example.test/skin"
+        }), async (_, controller) =>
+        {
+            Assert.That((await controller.ItemsWithoutIcon()).Select(i => i.Tag), Does.Contain(tag));
+            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(tag));
+
+            await controller.SetTextureForItem(tag, null, "§6" + name);
+
+            Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(name));
+            Assert.That((await controller.ItemsWithoutIcon()).Select(i => i.Tag), Does.Not.Contain(tag));
+        });
+
+    [TestCase("Fire Sale")]
+    [TestCase("§6§lFi§6re Sale")]
+    [TestCase("!unavailable")]
+    [TestCase("§6!unavailable")]
+    [TestCase("!invalid")]
+    [TestCase(null)]
+    public Task MenuAndAuctionDoNotStoreNonNames(string name) =>
+        WithSeededContext(db => db.Items.Add(new Item { Tag = "PET_SKIN_MENU" }), async (db, controller) =>
+        {
+            await controller.SetTextureForItem("PET_SKIN_MENU", "https://example.test/skin", name);
+            var service = new ItemService(db, NullLogger<ItemService>.Instance, new ItemMetaStorage());
+            await service.AddItemDetailsForAuctions([Auction("PET_SKIN_AUCTION", name)]);
+            var items = await db.Items.AsNoTracking().ToDictionaryAsync(i => i.Tag);
+
+            Assert.Multiple(() =>
             {
-                Content = JsonContent.Create(new { internalname = tag, displayname = name })
+                Assert.That(items["PET_SKIN_MENU"].Name, Is.Null);
+                Assert.That(items["PET_SKIN_MENU"].IconUrl, Is.EqualTo("https://example.test/skin"));
+                Assert.That(items["PET_SKIN_AUCTION"].Name, Is.Null);
+                Assert.That(db.Modifiers.Any(m => m.Item.Tag == "PET_SKIN_AUCTION" && m.Slug == "name"), Is.False);
+                Assert.That(db.Modifiers.Any(m => m.Item.Tag == "PET_SKIN_AUCTION" && m.Slug == "count"), Is.True);
             });
-        }
+        });
+
+    [TestCase("EXCLUSIVE ITEM", "Strawberry Hedgehog Skin")]
+    [TestCase("UPCOMING SALE", null)]
+    [TestCase("§6§lFi§6re Sale", null)]
+    [TestCase("!unavailable", null)]
+    public Task CatalogEndpointsUseFallbackForPlaceholderNames(string label, string observedName)
+    {
+        const string tag = "PET_SKIN_HEDGEHOG_STRAWBERRY";
+        return WithSeededContext(db =>
+        {
+            var item = new Item
+            {
+                Tag = tag, Name = label,
+                Modifiers = new HashSet<Modifiers> { new Modifiers { Slug = "name", Value = label, FoundCount = 10 } }
+            };
+            if (observedName != null)
+                item.Modifiers.Add(new Modifiers { Slug = "name", Value = observedName, FoundCount = 1 });
+            db.Items.Add(item);
+        }, async (_, controller) =>
+        {
+            var items = (await controller.GetAllItems()).Single();
+            var search = (await controller.Search(label == "EXCLUSIVE ITEM" ? "Exclusive" : tag)).Single();
+            var names = new List<ItemPreview>();
+            await foreach (var name in controller.GetItemInfo())
+                names.Add(name);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(items.Name, Is.EqualTo(tag));
+                Assert.That(names.Single().Name, Is.EqualTo(tag));
+                Assert.That(search.Text, Is.EqualTo(observedName ?? tag));
+            });
+        });
     }
 
-    private static async Task WithSeededContext(Action<ItemDbContext> seed, Func<ItemDbContext, ItemsController, Task> body)
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", null, "Strawberry Hedgehog Skin", "Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "EXCLUSIVE ITEM", "Strawberry Hedgehog Skin", "Hedgehog Skin")]
+    [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "Fire Sale", "Strawberry Hedgehog Skin", "Hedgehog Skin")]
+    [TestCase("PET_BEE", "PET BEE", "Pet Bee", "Spotted Bee")]
+    public Task MenuDoesNotOverwriteConcurrentAuctionName(string tag, string label, string auctionName, string menuName)
+    {
+        const string icon = "https://example.test/skin";
+        var interceptor = new BeforeItemUpdate();
+        return WithSeededContext(db => db.Items.Add(new Item { Tag = tag, Name = label }), async (db, controller) =>
+        {
+            interceptor.Run = async () =>
+            {
+                var options = new DbContextOptionsBuilder<ItemDbContext>().UseSqlite(db.Database.GetDbConnection()).Options;
+                await using var auctionDb = new CaseInsensitiveItemDbContext(options);
+                var service = new ItemService(auctionDb, NullLogger<ItemService>.Instance, new ItemMetaStorage());
+                await service.AddItemDetailsForAuctions([Auction(tag, auctionName)]);
+                Assert.That((await auctionDb.Items.SingleAsync()).Name, Is.EqualTo(auctionName));
+            };
+
+            await controller.SetTextureForItem(tag, icon, menuName);
+            var item = await db.Items.AsNoTracking().SingleAsync();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(interceptor.Run == null, Is.True, "The auction must finish before the menu update executes");
+                Assert.That(item.Name, Is.EqualTo(auctionName));
+                Assert.That(item.IconUrl, Is.EqualTo(icon));
+            });
+        }, interceptor);
+    }
+
+    private static async Task WithSeededContext(Action<ItemDbContext> seed, Func<ItemDbContext, ItemsController, Task> body,
+        DbCommandInterceptor interceptor = null)
     {
         // A shared, kept-open connection is required for SQLite's ":memory:" database to survive
         // for the lifetime of the test instead of being torn down when the context closes it.
         using var connection = new SqliteConnection("DataSource=:memory:");
         connection.Open();
-        var options = new DbContextOptionsBuilder<ItemDbContext>().UseSqlite(connection).Options;
-        using var context = new CaseInsensitiveItemDbContext(options);
+        var options = new DbContextOptionsBuilder<ItemDbContext>().UseSqlite(connection);
+        if (interceptor != null)
+            options.AddInterceptors(interceptor);
+        using var context = new CaseInsensitiveItemDbContext(options.Options);
         context.Database.EnsureCreated();
         seed(context);
         context.SaveChanges();
+        context.ChangeTracker.Clear();
 
         var storage = new ItemMetaStorage();
         var service = new ItemService(context, NullLogger<ItemService>.Instance, storage);
         var controller = new ItemsController(service, context, NullLogger<ItemsController>.Instance, storage);
         await body(context, controller);
+    }
+
+    private sealed class BeforeItemUpdate : DbCommandInterceptor
+    {
+        public Func<Task> Run { get; set; }
+
+        private async Task RunBeforeUpdate(DbCommand command)
+        {
+            if (Run == null || !command.CommandText.StartsWith("UPDATE \"Items\"", StringComparison.Ordinal))
+                return;
+            var run = Run;
+            Run = null;
+            await run();
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            await RunBeforeUpdate(command);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            await RunBeforeUpdate(command);
+            return result;
+        }
     }
 
     /// <summary>
