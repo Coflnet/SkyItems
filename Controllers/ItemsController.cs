@@ -11,8 +11,8 @@ using Coflnet.Sky.Items.Services;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-namespace Coflnet.Sky.Items.Controllers
-{
+namespace Coflnet.Sky.Items.Controllers;
+
     /// <summary>
     /// Main Controller handling tracking
     /// </summary>
@@ -145,8 +145,9 @@ namespace Coflnet.Sky.Items.Controllers
                     .Select(i => new
                     {
                         i.Name,
-                        // only evaluated in the fallback branch, i.e. when the stored name is missing or unsafe
+                        // Only look up a fallback when the stored name is missing or unusable.
                         ModifierName = i.Name != null && i.Name.Length <= ItemNames.NameColumnLength
+                            && !Regex.IsMatch(i.Name, ItemNames.PlaceholderNamePattern)
                             && !i.Name.Contains("<") && !i.Name.Contains(">") && !i.Name.Contains("`") && !i.Name.Contains("\\")
                             ? null
                             : i.Modifiers.Where(m => m.Slug == "name" || m.Slug == "alias")
@@ -164,7 +165,7 @@ namespace Coflnet.Sky.Items.Controllers
                 {
                     Tag = item.Tag,
                     // manual name takes priority over most common
-                    Text = ImproveName(ItemNames.SafeNameOrNull(item.Name) ?? ItemNames.SafeNameOrNull(item.ModifierName), item.Tag),
+                    Text = ImproveName(ItemNames.SafeNameOrNull(item.Name) ?? ItemNames.SafeNameOrNull(item.ModifierName), item.Tag) ?? item.Tag,
                     Flags = item.Flags,
                     Tier = item.Tier
                 };
@@ -277,7 +278,7 @@ namespace Coflnet.Sky.Items.Controllers
             var items = await context.Items.Where(i =>
                     (i.IconUrl == null && (i.MinecraftType == null || i.MinecraftType == "SKULL_ITEM"))
                     || i.Name == null || i.Name == "" || i.Name == i.Tag
-                    || i.Name == ItemNames.UpcomingSale || i.Name == ItemNames.ExclusiveItem)
+                    || Regex.IsMatch(i.Name, ItemNames.PlaceholderNamePattern))
                 .AsNoTracking()
                 .ToListAsync();
             foreach (var item in items)
@@ -296,21 +297,11 @@ namespace Coflnet.Sky.Items.Controllers
         [Route("/item/{itemTag}/texture")]
         public async Task SetTextureForItem(string itemTag, string texture, string name = null)
         {
-            var item = await context.Items.Where(i => i.Tag == itemTag).FirstOrDefaultAsync();
+            var item = await context.Items.Where(i => i.Tag == itemTag).Select(i => new { i.Id, i.IconUrl, i.Name }).FirstOrDefaultAsync();
             if (item == null)
             {
                 logger.LogInformation("Tried to set texture/name for unknown item {tag}", itemTag);
                 return;
-            }
-            var changed = false;
-            if (item.IconUrl == null && !string.IsNullOrEmpty(texture))
-            {
-                if (texture.Contains("http://textures.minecraft.net/texture/"))
-                    item.IconUrl = "https://mc-heads.net/head/" + texture.Replace("http://textures.minecraft.net/texture/", "");
-                else
-                    item.IconUrl = texture;
-                logger.LogInformation("Updated icon for " + itemTag + " to " + item.IconUrl);
-                changed = true;
             }
             var cleanedName = SanitizeItemName(name);
             if (cleanedName == null && !string.IsNullOrWhiteSpace(name))
@@ -321,18 +312,28 @@ namespace Coflnet.Sky.Items.Controllers
                 logger.LogWarning("Rejected name longer than the name column for {tag}", itemTag);
                 sanitizedName = null;
             }
+            var row = context.Items.Where(i => i.Id == item.Id);
             if (ItemNames.ShouldReplaceName(item.Name, itemTag, sanitizedName))
             {
-                item.Name = sanitizedName;
-                logger.LogInformation("Updated name for " + itemTag + " to " + item.Name);
-                changed = true;
+                // Keep the case-sensitive placeholder decision when an auction writes between the read and update.
+                var collation = context.Database.IsMySql() ? "utf8mb4_nopad_bin" : "BINARY";
+                var updated = await row.Where(i => EF.Functions.Collate(i.Name, collation) == item.Name)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(i => i.Name, sanitizedName));
+                if (updated != 0)
+                    logger.LogInformation("Updated name for {tag} to {name}", itemTag, sanitizedName);
             }
-            if (!changed)
+            if (item.IconUrl != null || string.IsNullOrEmpty(texture))
                 return;
-            await context.SaveChangesAsync();
+            var icon = texture.Contains("http://textures.minecraft.net/texture/")
+                ? "https://mc-heads.net/head/" + texture.Replace("http://textures.minecraft.net/texture/", "")
+                : texture;
+            var iconsUpdated = await row.Where(i => i.IconUrl == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(i => i.IconUrl, icon));
+            if (iconsUpdated != 0)
+                logger.LogInformation("Updated icon for {tag} to {icon}", itemTag, icon);
         }
 
-        private static readonly Regex ColorCodePattern = new(@"§[0-9a-fklmnor]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ColorCodePattern = new(ItemNames.MinecraftColorCode, RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex LeadingBuySellPattern = new(@"^(?:BUY|SELL)(?:\s+|$)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex LeadingAmountPattern = new(@"^[\d,]+x\s+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -421,8 +422,8 @@ namespace Coflnet.Sky.Items.Controllers
 
         private static void FixNameIfNull(Item res)
         {
-            if (!ItemNames.IsSafeItemName(res.Name) || ItemNames.IsFireSalePlaceholder(res.Name))
-                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && !ItemNames.IsFireSalePlaceholder(m.Value) && ItemNames.IsSafeItemName(m.Value))
+            if (!ItemNames.IsSafeItemName(res.Name))
+                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && ItemNames.IsSafeItemName(m.Value))
                         .OrderByDescending(m => m.FoundCount)
                         .Select(m => m.Value).FirstOrDefault();
             if (Core.NBT.IsPet(res.Tag))
@@ -525,4 +526,3 @@ namespace Coflnet.Sky.Items.Controllers
             return $"ENCHANTMENT_{namePart}_{level}";
         }
     }
-}

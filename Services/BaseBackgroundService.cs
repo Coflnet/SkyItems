@@ -18,8 +18,7 @@ using System.Linq;
 using dev;
 using System.Text.RegularExpressions;
 
-namespace Coflnet.Sky.Items.Services
-{
+namespace Coflnet.Sky.Items.Services;
 
     public class BaseBackgroundService : BackgroundService
     {
@@ -711,7 +710,7 @@ namespace Coflnet.Sky.Items.Services
         {
             if (NBT.IsPet(match.Tag))
                 apiName = ItemNames.RemovePetLevel(apiName);
-            if (!ItemNames.IsSafeItemName(apiName) || ItemNames.IsFireSalePlaceholder(apiName))
+            if (!ItemNames.IsSafeItemName(apiName))
                 return false;
             if (!match.Tag.StartsWith("PET_SKIN"))
             // they name pet skins without spaces different from what they are called in game so this is assigned through ah sales
@@ -803,7 +802,7 @@ namespace Coflnet.Sky.Items.Services
                 .Select(i => new
                 {
                     Item = i,
-                    Observed = i.Modifiers.Where(m => m.Slug == "name" && m.Value != ItemNames.UpcomingSale && m.Value != ItemNames.ExclusiveItem)
+                    Observed = i.Modifiers.Where(m => m.Slug == "name")
                         .AsQueryable().Where(ItemNames.ModifierValueLooksSafe)
                         .OrderByDescending(m => m.FoundCount).ThenBy(m => m.Id).Select(m => m.Value).FirstOrDefault()
                 }).ToListAsync();
@@ -989,4 +988,3 @@ namespace Coflnet.Sky.Items.Services
                 + (romanLevel ? Roman.To(level) : level);
         }
     }
-}

@@ -22,10 +22,14 @@ public static class ItemNames
     public const int NameColumnLength = 80;
 
     public const string UpcomingSale = "UPCOMING SALE";
-    internal const string ExclusiveItem = "EXCLUSIVE ITEM";
+    internal const string MinecraftColorCode = "§[0-9a-fklmnor]";
+    private const string ColorCodes = "(?:" + MinecraftColorCode + ")*";
+    private const string NamePadding = @"(?:\s|" + MinecraftColorCode + ")*";
 
-    internal static bool IsFireSalePlaceholder(string name) =>
-        name is UpcomingSale or ExclusiveItem;
+    // Both database providers can match the same menu labels and decoder sentinels as the write path.
+    internal static readonly string PlaceholderNamePattern = "(?i)^" + NamePadding + "(?:!|(?:"
+        + string.Join("|", new[] { UpcomingSale, "EXCLUSIVE ITEM", "Fire Sale" }.Select(label => string.Join(ColorCodes, label.AsEnumerable())))
+        + ")" + NamePadding + "$)";
 
     internal static string RemovePetLevel(string name) =>
         name == null ? null : Regex.Replace(name, @"\[Lvl \d{1,3}\] ", "").Trim();
@@ -33,7 +37,7 @@ public static class ItemNames
     private static readonly char[] ForbiddenChars = ['<', '>', '`', '\\'];
 
     /// <summary>
-    /// False for null/whitespace, names over <see cref="MaxLength"/>, control characters
+    /// False for null/whitespace, menu placeholders, decoder sentinels, names over <see cref="MaxLength"/>, control characters
     /// (including newlines) and any of &lt; &gt; ` \. Apostrophes, ampersands and unicode
     /// symbols like ✪ are fine.
     /// </summary>
@@ -41,7 +45,8 @@ public static class ItemNames
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > MaxLength)
             return false;
-        return !name.Any(c => char.IsControl(c) || ForbiddenChars.Contains(c));
+        return !Regex.IsMatch(name, PlaceholderNamePattern)
+            && !name.Any(c => char.IsControl(c) || ForbiddenChars.Contains(c));
     }
 
     /// <summary>
@@ -63,6 +68,7 @@ public static class ItemNames
     /// </summary>
     public static readonly Expression<Func<Modifiers, bool>> ModifierValueLooksSafe = m =>
         m.Value != null && m.Value.Length <= MaxLength
+        && !Regex.IsMatch(m.Value, PlaceholderNamePattern)
         && !m.Value.Contains("<") && !m.Value.Contains(">")
         && !m.Value.Contains("`") && !m.Value.Contains("\\");
 
@@ -87,9 +93,9 @@ public static class ItemNames
     /// </summary>
     internal static bool ShouldReplaceName(string currentName, string tag, string sanitizedNewName)
     {
-        if (!IsSafeItemColumnName(sanitizedNewName) || IsFireSalePlaceholder(sanitizedNewName) || IsRawTag(sanitizedNewName, tag))
+        if (!IsSafeItemColumnName(sanitizedNewName) || IsRawTag(sanitizedNewName, tag))
             return false;
-        return IsFireSalePlaceholder(currentName) || LooksLikeTag(currentName, tag);
+        return LooksLikeTag(currentName, tag) || Regex.IsMatch(currentName, PlaceholderNamePattern);
     }
 
     private static bool IsRawTag(string newName, string tag)

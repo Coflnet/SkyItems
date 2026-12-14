@@ -12,8 +12,8 @@ using Newtonsoft.Json;
 using MoreLinq;
 using System.Text.RegularExpressions;
 
-namespace Coflnet.Sky.Items.Services
-{
+namespace Coflnet.Sky.Items.Services;
+
     public class ItemMetaStorage
     {
         public ConcurrentQueue<string> ToTrimTags { get; set; } = new();
@@ -87,7 +87,7 @@ namespace Coflnet.Sky.Items.Services
                         occurences.AddOrUpdate((auction.Tag, "count", auction.Count.ToString()), k => 1, (k, v) => v + 1);
                         occurences.AddOrUpdate((auction.Tag, "tier", auction.Tier.ToString()), k => 1, (k, v) => v + 1);
                         var auctionName = GetName(auction);
-                        if (ItemNames.IsSafeItemName(auctionName) && !ItemNames.IsFireSalePlaceholder(auctionName))
+                        if (ItemNames.IsSafeItemName(auctionName))
                             occurences.AddOrUpdate((auction.Tag, "name", auctionName), k => 1, (k, v) => v + 1);
 
                         var descKey = (auction.Tag, auction.Context["lore"]);
@@ -134,7 +134,7 @@ namespace Coflnet.Sky.Items.Services
 
         private static string GetName(SaveAuction auction)
         {
-            if (auction.Reforge == ItemReferences.Reforge.None && !auction.ItemName.Contains("Lvl"))
+            if (auction.ItemName == null || (auction.Reforge == ItemReferences.Reforge.None && !auction.ItemName.Contains("Lvl")))
                 return auction.ItemName; // some items actually contain a reforge name but can't be reforged
             return ItemReferences.RemoveReforgesAndLevel(auction.ItemName);
         }
@@ -252,7 +252,7 @@ namespace Coflnet.Sky.Items.Services
                 var item = new Models.Item()
                 {
                     Flags = ItemFlags.AUCTION,
-                    Name = ItemNames.IsSafeItemColumnName(name) && !ItemNames.IsFireSalePlaceholder(name) ? name : null,
+                    Name = ItemNames.IsSafeItemColumnName(name) ? name : null,
                     Tag = auction.Tag,
                     Tier = auction.Tier
                 };
@@ -510,4 +510,3 @@ namespace Coflnet.Sky.Items.Services
             }
         }
     }
-}
