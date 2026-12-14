@@ -22,6 +22,10 @@ public static class ItemNames
     public const int NameColumnLength = 80;
 
     public const string UpcomingSale = "UPCOMING SALE";
+    internal const string ExclusiveItem = "EXCLUSIVE ITEM";
+
+    internal static bool IsFireSalePlaceholder(string name) =>
+        name is UpcomingSale or ExclusiveItem;
 
     internal static string RemovePetLevel(string name) =>
         name == null ? null : Regex.Replace(name, @"\[Lvl \d{1,3}\] ", "").Trim();
@@ -83,9 +87,9 @@ public static class ItemNames
     /// </summary>
     internal static bool ShouldReplaceName(string currentName, string tag, string sanitizedNewName)
     {
-        if (!IsSafeItemColumnName(sanitizedNewName) || sanitizedNewName == UpcomingSale || IsRawTag(sanitizedNewName, tag))
+        if (!IsSafeItemColumnName(sanitizedNewName) || IsFireSalePlaceholder(sanitizedNewName) || IsRawTag(sanitizedNewName, tag))
             return false;
-        return currentName == UpcomingSale || LooksLikeTag(currentName, tag);
+        return IsFireSalePlaceholder(currentName) || LooksLikeTag(currentName, tag);
     }
 
     private static bool IsRawTag(string newName, string tag)

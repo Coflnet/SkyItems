@@ -87,7 +87,7 @@ namespace Coflnet.Sky.Items.Services
                         occurences.AddOrUpdate((auction.Tag, "count", auction.Count.ToString()), k => 1, (k, v) => v + 1);
                         occurences.AddOrUpdate((auction.Tag, "tier", auction.Tier.ToString()), k => 1, (k, v) => v + 1);
                         var auctionName = GetName(auction);
-                        if (ItemNames.IsSafeItemName(auctionName) && auctionName != ItemNames.UpcomingSale)
+                        if (ItemNames.IsSafeItemName(auctionName) && !ItemNames.IsFireSalePlaceholder(auctionName))
                             occurences.AddOrUpdate((auction.Tag, "name", auctionName), k => 1, (k, v) => v + 1);
 
                         var descKey = (auction.Tag, auction.Context["lore"]);
@@ -252,7 +252,7 @@ namespace Coflnet.Sky.Items.Services
                 var item = new Models.Item()
                 {
                     Flags = ItemFlags.AUCTION,
-                    Name = ItemNames.IsSafeItemColumnName(name) && name != ItemNames.UpcomingSale ? name : null,
+                    Name = ItemNames.IsSafeItemColumnName(name) && !ItemNames.IsFireSalePlaceholder(name) ? name : null,
                     Tag = auction.Tag,
                     Tier = auction.Tier
                 };

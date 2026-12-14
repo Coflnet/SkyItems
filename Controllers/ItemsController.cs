@@ -174,7 +174,7 @@ namespace Coflnet.Sky.Items.Controllers
         /// <summary>
         /// Reduces an in game display name to the item name: drops upgrade stars, pet levels and a
         /// leading reforge ("Withered Hyperion ✪✪✪✪✪" becomes "Hyperion"). The reforge stays when it is
-        /// part of the tag, e.g. "Wise Dragon Helmet" for WISE_DRAGON_HELMET.
+        /// part of the tag (e.g. "Wise Dragon Helmet" for WISE_DRAGON_HELMET) or a pet skin name.
         /// </summary>
         internal static string ImproveName(string fullName, string tag)
         {
@@ -186,8 +186,8 @@ namespace Coflnet.Sky.Items.Controllers
             var noSpecialChars = fullName.Trim('✪', '➊', '➋', '➌', '➍', '➎').Replace("✦", "").Replace("⚚", "").Trim();
             if (fullName.Contains("Rune"))
                 noSpecialChars = noSpecialChars.TrimEnd('I').TrimEnd();
-            var words = tag.Replace("STARRED_", "").Split('_');
-            if (!words.Any(w => Core.ItemReferences.reforges.Contains(w.ToLower())))
+            if (!tag.StartsWith("PET_SKIN_", StringComparison.Ordinal)
+                && !tag.Replace("STARRED_", "").Split('_').Any(w => Core.ItemReferences.reforges.Contains(w.ToLower())))
                 noSpecialChars = Core.ItemReferences.RemoveReforgesAndLevel(noSpecialChars);
             if (tag.StartsWith("STARRED_"))
                 noSpecialChars = "⚚ " + noSpecialChars;
@@ -276,7 +276,8 @@ namespace Coflnet.Sky.Items.Controllers
         {
             var items = await context.Items.Where(i =>
                     (i.IconUrl == null && (i.MinecraftType == null || i.MinecraftType == "SKULL_ITEM"))
-                    || i.Name == null || i.Name == "" || i.Name == i.Tag || i.Name == ItemNames.UpcomingSale)
+                    || i.Name == null || i.Name == "" || i.Name == i.Tag
+                    || i.Name == ItemNames.UpcomingSale || i.Name == ItemNames.ExclusiveItem)
                 .AsNoTracking()
                 .ToListAsync();
             foreach (var item in items)
@@ -420,8 +421,8 @@ namespace Coflnet.Sky.Items.Controllers
 
         private static void FixNameIfNull(Item res)
         {
-            if (!ItemNames.IsSafeItemName(res.Name) || res.Name == ItemNames.UpcomingSale)
-                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && m.Value != ItemNames.UpcomingSale && ItemNames.IsSafeItemName(m.Value))
+            if (!ItemNames.IsSafeItemName(res.Name) || ItemNames.IsFireSalePlaceholder(res.Name))
+                res.Name = res.Modifiers?.Where(m => m.Slug == "name" && !ItemNames.IsFireSalePlaceholder(m.Value) && ItemNames.IsSafeItemName(m.Value))
                         .OrderByDescending(m => m.FoundCount)
                         .Select(m => m.Value).FirstOrDefault();
             if (Core.NBT.IsPet(res.Tag))

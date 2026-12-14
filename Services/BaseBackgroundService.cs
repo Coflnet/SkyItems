@@ -711,7 +711,7 @@ namespace Coflnet.Sky.Items.Services
         {
             if (NBT.IsPet(match.Tag))
                 apiName = ItemNames.RemovePetLevel(apiName);
-            if (!ItemNames.IsSafeItemName(apiName) || apiName == ItemNames.UpcomingSale)
+            if (!ItemNames.IsSafeItemName(apiName) || ItemNames.IsFireSalePlaceholder(apiName))
                 return false;
             if (!match.Tag.StartsWith("PET_SKIN"))
             // they name pet skins without spaces different from what they are called in game so this is assigned through ah sales
@@ -803,7 +803,7 @@ namespace Coflnet.Sky.Items.Services
                 .Select(i => new
                 {
                     Item = i,
-                    Observed = i.Modifiers.Where(m => m.Slug == "name" && m.Value != ItemNames.UpcomingSale)
+                    Observed = i.Modifiers.Where(m => m.Slug == "name" && m.Value != ItemNames.UpcomingSale && m.Value != ItemNames.ExclusiveItem)
                         .AsQueryable().Where(ItemNames.ModifierValueLooksSafe)
                         .OrderByDescending(m => m.FoundCount).ThenBy(m => m.Id).Select(m => m.Value).FirstOrDefault()
                 }).ToListAsync();
