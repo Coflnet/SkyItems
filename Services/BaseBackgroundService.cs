@@ -832,6 +832,7 @@ namespace Coflnet.Sky.Items.Services;
             {
                 //var items = await db.Items.ToListAsync();
                 var newItems = await context.Items.ToListAsync();
+                AddMissingLootingBooks(context, newItems);
 
                 // remove any nulls
                 foreach (var item in await context.Items
@@ -967,6 +968,17 @@ namespace Coflnet.Sky.Items.Services;
                 {
                     Console.WriteLine("Could not rename shard " + e);
                 }
+            }
+        }
+
+        // The Bazaar feed only supplies VI and VII. Keep the old tags for historical lookups.
+        internal static void AddMissingLootingBooks(ItemDbContext context, IEnumerable<Models.Item> items)
+        {
+            for (var level = 1; level <= Constants.MaxEnchantmentTableLevel[Enchantment.EnchantmentType.looting_new]; level++)
+            {
+                var tag = $"ENCHANTMENT_LOOTING_NEW_{level}";
+                if (!items.Any(i => i.Tag == tag))
+                    context.Items.Add(new Models.Item { Tag = tag, Name = $"looting {level} enchant", MinecraftType = "ENCHANTED_BOOK" });
             }
         }
 

@@ -51,8 +51,38 @@ public class ItemsControllerTests
     [TestCase("Foo CIVIL", null)] // trailing token round-trips to a different roman numeral (153 -> "XXXXXXXXXXXXXXXIII"), so it's rejected
     public void GetEnchantTagCandidateBuildsExpectedTagOrNull(string term, string expectedTag)
     {
-        Assert.That(ItemsController.GetEnchantTagCandidate(term), Is.EqualTo(expectedTag));
+        Assert.That(Core.NBT.GetEnchantTagCandidate(term), Is.EqualTo(expectedTag));
     }
+
+    [Test]
+    public Task LootingSearchPrefersCurrentBookEvenBeforeAliasRefresh() =>
+        WithSeededContext(context =>
+        {
+            context.Items.Add(new Item { Tag = "ENCHANTMENT_LOOTING_4", Name = "looting 4 enchant",
+                Modifiers = new() { new Modifiers { Slug = "alias", Value = "looting vii" } } });
+            foreach (var level in new[] { 6, 7 })
+                context.Items.Add(new Item { Tag = $"ENCHANTMENT_LOOTING_NEW_{level}", Name = $"looting new {level} enchant", Flags = ItemFlags.BAZAAR });
+            BaseBackgroundService.AddMissingLootingBooks(context, []);
+        }, async (context, controller) =>
+        {
+            BaseBackgroundService.AddMissingLootingBooks(context, context.Items.ToList());
+            Assert.That(await context.SaveChangesAsync(), Is.Zero);
+            for (var level = 1; level <= 7; level++)
+            {
+                var tag = $"ENCHANTMENT_LOOTING_NEW_{level}";
+                var name = $"Looting {Core.Roman.To(level)}";
+                Assert.That((await controller.GetItemInfo(tag)).Name, Is.EqualTo(name));
+                var id = context.Items.Single(i => i.Tag == tag).Id;
+                foreach (var term in new[] { name, $"looting {level}" })
+                {
+                    var first = (await controller.Search(term)).First();
+                    Assert.That(first.Tag, Is.EqualTo(tag), term);
+                    Assert.That(first.Text, Is.EqualTo(name));
+                    Assert.That(first.Flags.HasFlag(ItemFlags.BAZAAR), Is.EqualTo(level >= 6));
+                    Assert.That(await controller.GetId(term), Is.EqualTo(id));
+                }
+            }
+        });
 
     [Test]
     public Task SearchRanksExactRomanNumeralAliasFirst_ForLowestTier() =>

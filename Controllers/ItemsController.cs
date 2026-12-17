@@ -165,7 +165,8 @@ namespace Coflnet.Sky.Items.Controllers;
                 {
                     Tag = item.Tag,
                     // manual name takes priority over most common
-                    Text = ImproveName(ItemNames.SafeNameOrNull(item.Name) ?? ItemNames.SafeNameOrNull(item.ModifierName), item.Tag) ?? item.Tag,
+                    Text = LootingName(item.Tag)
+                        ?? ImproveName(ItemNames.SafeNameOrNull(item.Name) ?? ItemNames.SafeNameOrNull(item.ModifierName), item.Tag) ?? item.Tag,
                     Flags = item.Flags,
                     Tier = item.Tier
                 };
@@ -255,7 +256,7 @@ namespace Coflnet.Sky.Items.Controllers;
                 && res.IconUrl?.StartsWith("https://static.coflnet.com/sky/icons/", StringComparison.Ordinal) != true)
                 Response.Headers.CacheControl = "public,max-age=300";
             FixNameIfNull(res);
-            res.Name = ItemNames.SafeNameOrNull(res.Name);
+            res.Name = LootingName(res.Tag) ?? ItemNames.SafeNameOrNull(res.Name);
             RemoveUnsafeNameModifiers(res);
             if (!preventUrlMigration)
                 MigrateUrl(res);
@@ -420,6 +421,9 @@ namespace Coflnet.Sky.Items.Controllers;
             .ToDictionary(m => m.Key, m => m.Select(i => i.Tag));
         }
 
+        private static string LootingName(string tag) => tag?.StartsWith("ENCHANTMENT_LOOTING_NEW_") == true
+            ? BaseBackgroundService.GetEnchantmentName(tag, true) : null;
+
         private static void FixNameIfNull(Item res)
         {
             if (!ItemNames.IsSafeItemName(res.Name))
@@ -472,57 +476,22 @@ namespace Coflnet.Sky.Items.Controllers;
             // ('_' is a LIKE wildcard, so "%KARMA_I%" hits every tier), so boost the exact
             // ENCHANTMENT_<NAME>_<level> tag. Hot path: keep this a plain parameter comparison
             // ("" never matches a tag) instead of another subquery or an inlined constant.
-            var enchantTag = GetEnchantTagCandidate(clearedSearch) ?? "";
+            var enchantTag = Core.NBT.GetEnchantTagCandidate(clearedSearch) ?? "";
             var select = context.Items
                     .Where(item =>
-                        matchingModifierItemIds.Contains(item.Id)
+                        item.Tag == enchantTag
+                        || matchingModifierItemIds.Contains(item.Id)
                         || EF.Functions.Like(item.Tag, "%" + tagified + '%')
                         || EF.Functions.Like(item.Name, clearedSearch + '%')
                         || item.Id == numericId
                     )
                     // rank: 0 exact, 1 canonical name prefix, 2 alias/abr prefix, 3 rest (reforged name modifiers, tag substring)
-                    .OrderBy(item => item.Name == clearedSearch || item.Tag == tagified || item.Tag == enchantTag ? 0
+                    .OrderBy(item => item.Tag == enchantTag ? -1
+                        : item.Name == clearedSearch || item.Tag == tagified ? 0
                         : EF.Functions.Like(item.Name, clearedSearch + '%') ? 1
                         : aliasModifierItemIds.Contains(item.Id) ? 2 : 3)
                     .ThenBy(item => item.Name == null ? int.MaxValue : item.Name.Length)
                     .ThenBy(item => item.Id);
             return select;
-        }
-
-        private static readonly Regex TrailingRomanNumeral = new(@"^(.+?)\s+([IVXLC]+)$", RegexOptions.Compiled);
-
-        /// <summary>
-        /// Builds the ENCHANTMENT_&lt;NAME&gt;_&lt;level&gt; tag candidate for search terms ending in a
-        /// roman numeral level, e.g. "Karma I" -&gt; ENCHANTMENT_KARMA_1, "Ultimate Wise V" -&gt;
-        /// ENCHANTMENT_ULTIMATE_WISE_5, "Turbo-Wheat I" -&gt; ENCHANTMENT_TURBO_WHEAT_1.
-        /// Returns null when the trailing token isn't a valid roman numeral (verified by round-tripping
-        /// it through <see cref="Core.Roman"/>), so a term that merely ends in letters that happen to
-        /// also form a valid roman numeral pattern never misfires into a bogus candidate - the caller
-        /// only uses the candidate when it actually matches an item's tag, so an unexpected candidate
-        /// here is harmless.
-        /// </summary>
-        internal static string GetEnchantTagCandidate(string term)
-        {
-            if (string.IsNullOrEmpty(term))
-                return null;
-            var match = TrailingRomanNumeral.Match(term.ToUpperInvariant());
-            if (!match.Success)
-                return null;
-            var romanPart = match.Groups[2].Value;
-            int level;
-            try
-            {
-                level = Core.Roman.From(romanPart);
-            }
-            catch (KeyNotFoundException)
-            {
-                return null;
-            }
-            if (level <= 0 || Core.Roman.To(level) != romanPart)
-                return null;
-            var namePart = string.Join("_", match.Groups[1].Value.Split(new[] { ' ', '-' }, StringSplitOptions.RemoveEmptyEntries));
-            if (namePart.Length == 0)
-                return null;
-            return $"ENCHANTMENT_{namePart}_{level}";
         }
     }
