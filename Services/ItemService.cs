@@ -70,7 +70,7 @@ namespace Coflnet.Sky.Items.Services;
                                 var heldSouls = auction.NbtData.Data["necromancer_souls"] as List<dynamic>;
                                 foreach (var item in heldSouls)
                                 {
-                                    occurences.AddOrUpdate((auction.Tag, "necromancer_souls", item.mob_id.ToString()), k => 1, (k, v) => v + 1);
+                                    occurences.AddOrUpdate((auction.Tag, "necromancer_souls", item["mob_id"].ToString()), k => 1, (k, v) => v + 1);
                                 }
                             }
                             catch (Exception e)
@@ -180,7 +180,7 @@ namespace Coflnet.Sky.Items.Services;
                         .GroupBy(m => new { m.Slug, m.Value })
                         .Select(i => new { i.Key, occured = i.Sum(m => m.FoundCount) })
                         .ToListAsync();
-            var toTrim = allMods.GroupBy(m => m.Key.Slug).Where(m => m.Count() > 150 && m.All(i => i.Key.Value == "exists" || float.TryParse(i.Key.Value, out _))).ToList();
+            var toTrim = allMods.Where(m => m.Key.Value != "exists").GroupBy(m => m.Key.Slug).Where(m => m.Count() > 150 && m.All(i => float.TryParse(i.Key.Value, out _))).ToList();
             foreach (var group in toTrim)
             {
                 var max = group.Max(i => float.Parse(i.Key.Value));
