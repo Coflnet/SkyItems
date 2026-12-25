@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Single source of truth for the published client version. Bump this (and merge to main) to
 # cut a release: the Package GitHub Actions workflow triggers on changes to this file.
-VERSION=0.21.4
+VERSION=0.21.5
 PACKAGE_NAME=Coflnet.Sky.Items.Client
 
 # Where to read the OpenAPI document from. Defaults to a locally running API (the historical
@@ -84,6 +84,7 @@ sed -i 's/CARNIVALMASK/CARNIVAL_MASK/g' $CategoryFile
 sed -i 's/WATERINGCAN/WATERING_CAN/g' $CategoryFile
 sed -i 's/FARMINGTOOL/FARMING_TOOL/g' $CategoryFile
 sed -i 's/GARDENCHIP/GARDEN_CHIP/g' $CategoryFile
+sed -i 's/BARNSKIN/BARN_SKIN/g' $CategoryFile
 echo updated $CategoryFile
 
 # Reuse one pooled HttpClient per base URL (RestSharp useClientFactory). Without it every API call builds
