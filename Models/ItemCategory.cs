@@ -99,6 +99,7 @@ namespace Coflnet.Sky.Items.Models
         MUTATION,
         FARMING_TOOL,
         GARDEN_CHIP,
-        CONSUMABLE
+        CONSUMABLE,
+        BARN_SKIN
     }
 }
