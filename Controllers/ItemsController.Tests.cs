@@ -705,6 +705,8 @@ public class ItemsControllerTests
 
     [TestCase("Fire Sale")]
     [TestCase("§6§lFi§6re Sale")]
+    [TestCase("FIRE SALE!")]
+    [TestCase("§6§lFIRE SALE§r!")]
     [TestCase("!unavailable")]
     [TestCase("§6!unavailable")]
     [TestCase("!invalid")]
@@ -728,6 +730,7 @@ public class ItemsControllerTests
         });
 
     [TestCase("EXCLUSIVE ITEM", "Strawberry Hedgehog Skin")]
+    [TestCase("FIRE SALE!", "Strawberry Hedgehog Skin")]
     [TestCase("UPCOMING SALE", null)]
     [TestCase("§6§lFi§6re Sale", null)]
     [TestCase("!unavailable", null)]
@@ -760,6 +763,44 @@ public class ItemsControllerTests
             });
         });
     }
+
+    /// <summary>
+    /// Regression: "FIRE SALE!" (WOLFHOUND_TACTICAL, SHADOW_ASSASSIN_HOT_HEAD) did not match the placeholder
+    /// pattern, so it was served as the name and no observed auction name could replace it.
+    /// </summary>
+    [Test]
+    public Task StoredFireSaleHeadingIsReplacedByObservedName() =>
+        WithSeededContext(db =>
+        {
+            db.Items.Add(new Item
+            {
+                Tag = "WOLFHOUND_TACTICAL", Name = "FIRE SALE!", Flags = ItemFlags.AUCTION | ItemFlags.FIRESALE,
+                Modifiers = new HashSet<Modifiers>
+                {
+                    new Modifiers { Slug = "name", Value = "§4Tactical Wolfhound Helmet Skin", FoundCount = 100 },
+                    new Modifiers { Slug = "name", Value = "Tactical Wolfhound Helmet Skin", FoundCount = 60 },
+                    new Modifiers { Slug = "name", Value = "Tactical Wolfhound Skin", FoundCount = 120 }
+                }
+            });
+            db.Items.Add(new Item { Tag = "PET_SKIN_UNSOLD", Name = "§cEXCLUSIVE ITEM" });
+            db.Items.Add(new Item { Tag = "HYPERION", Name = "Hyperion" });
+        }, async (db, controller) =>
+        {
+            Assert.That((await controller.GetItemInfo("WOLFHOUND_TACTICAL")).Name, Is.Not.EqualTo("FIRE SALE!"));
+
+            await BaseBackgroundService.RepairPlaceholderNames(db, NullLogger.Instance);
+            var items = await db.Items.AsNoTracking().ToDictionaryAsync(i => i.Tag);
+            var repaired = items["WOLFHOUND_TACTICAL"];
+            BaseBackgroundService.AssignCategory(repaired);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(repaired.Name, Is.EqualTo("Tactical Wolfhound Helmet Skin"));
+                Assert.That(repaired.Category, Is.EqualTo(ItemCategory.COSMETIC));
+                Assert.That(items["PET_SKIN_UNSOLD"].Name, Is.Null);
+                Assert.That(items["HYPERION"].Name, Is.EqualTo("Hyperion"));
+            });
+        });
 
     [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", null, "Strawberry Hedgehog Skin", "Hedgehog Skin")]
     [TestCase("PET_SKIN_HEDGEHOG_STRAWBERRY", "EXCLUSIVE ITEM", "Strawberry Hedgehog Skin", "Hedgehog Skin")]

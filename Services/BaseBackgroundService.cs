@@ -818,6 +818,66 @@ namespace Coflnet.Sky.Items.Services;
         }
 
         /// <summary>
+        /// Replaces stored menu labels and decoder sentinels ("FIRE SALE!", "EXCLUSIVE ITEM") with the most
+        /// often observed auction name, or clears them when there is none, so they count as a missing name.
+        /// Runs before categories are assigned, which depend on the name (" Skin" suffix).
+        /// </summary>
+        internal static async Task RepairPlaceholderNames(ItemDbContext context, ILogger logger)
+        {
+            try
+            {
+                await ReplacePlaceholderNames(context, logger);
+            }
+            catch (Exception e)
+            {
+                logger.LogError(e, "repairing placeholder names");
+            }
+        }
+
+        private static async Task ReplacePlaceholderNames(ItemDbContext context, ILogger logger)
+        {
+            var candidates = await context.Items
+                .Where(i => i.Name != null && Regex.IsMatch(i.Name, ItemNames.PlaceholderNamePattern))
+                .Select(i => new
+                {
+                    Item = i,
+                    Observed = i.Modifiers.Where(m => m.Slug == "name")
+                        .AsQueryable().Where(ItemNames.ModifierValueLooksSafe)
+                        .Select(m => new ObservedName(m.Value, m.FoundCount)).ToList()
+                }).ToListAsync();
+            foreach (var row in candidates)
+            {
+                var placeholder = row.Item.Name;
+                row.Item.Name = MostCommonCleanName(row.Item.Tag, placeholder, row.Observed);
+                logger.LogInformation("Replaced placeholder name {placeholder} of {tag} with {name}", placeholder, row.Item.Tag, row.Item.Name);
+            }
+            await context.SaveChangesAsync();
+        }
+
+        private record ObservedName(string Value, int Count);
+
+        /// <summary>
+        /// The most often observed name once color codes (and pet levels) are removed, so "§4X" and "X" count
+        /// as one name, or null when no observed name may replace the placeholder.
+        /// </summary>
+        private static string MostCommonCleanName(string tag, string placeholder, IEnumerable<ObservedName> observed)
+        {
+            var name = observed
+                .Select(o => (Name: CleanObservedName(tag, o.Value), o.Count))
+                .Where(o => ItemNames.ShouldReplaceName(placeholder, tag, o.Name))
+                .GroupBy(o => o.Name)
+                .OrderByDescending(g => g.Sum(o => (long)o.Count)).ThenBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => g.Key).FirstOrDefault();
+            return name;
+        }
+
+        private static string CleanObservedName(string tag, string value)
+        {
+            var name = ItemNames.RemoveColorCodes(value);
+            return NBT.IsPet(tag) ? ItemNames.RemovePetLevel(name) : name;
+        }
+
+        /// <summary>
         /// Clears differences between old and new db
         /// some tags were set to 0 for an unkown reason
         /// </summary>
@@ -828,6 +888,7 @@ namespace Coflnet.Sky.Items.Services;
             Console.WriteLine("fixing items");
             await CleanUnsafeNames(context, logger);
             await RepairPetNames(context);
+            await RepairPlaceholderNames(context, logger);
             using (var db = new HypixelContext())
             {
                 //var items = await db.Items.ToListAsync();

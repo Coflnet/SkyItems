@@ -27,9 +27,16 @@ public static class ItemNames
     private const string NamePadding = @"(?:\s|" + MinecraftColorCode + ")*";
 
     // Both database providers can match the same menu labels and decoder sentinels as the write path.
+    // A label may end in "!" ("FIRE SALE!" is the heading of the fire sale menu).
     internal static readonly string PlaceholderNamePattern = "(?i)^" + NamePadding + "(?:!|(?:"
         + string.Join("|", new[] { UpcomingSale, "EXCLUSIVE ITEM", "Fire Sale" }.Select(label => string.Join(ColorCodes, label.AsEnumerable())))
-        + ")" + NamePadding + "$)";
+        + ")(?:" + NamePadding + "!)?" + NamePadding + "$)";
+
+    private static readonly Regex ColorCodeRegex = new(MinecraftColorCode, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>The name without Minecraft color codes and surrounding whitespace, null stays null.</summary>
+    internal static string RemoveColorCodes(string name) =>
+        name == null ? null : ColorCodeRegex.Replace(name, "").Trim();
 
     internal static string RemovePetLevel(string name) =>
         name == null ? null : Regex.Replace(name, @"\[Lvl \d{1,3}\] ", "").Trim();

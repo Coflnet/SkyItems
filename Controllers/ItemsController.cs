@@ -334,7 +334,6 @@ namespace Coflnet.Sky.Items.Controllers;
                 logger.LogInformation("Updated icon for {tag} to {icon}", itemTag, icon);
         }
 
-        private static readonly Regex ColorCodePattern = new(ItemNames.MinecraftColorCode, RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex LeadingBuySellPattern = new(@"^(?:BUY|SELL)(?:\s+|$)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex LeadingAmountPattern = new(@"^[\d,]+x\s+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -347,7 +346,7 @@ namespace Coflnet.Sky.Items.Controllers;
         {
             if (string.IsNullOrWhiteSpace(rawName))
                 return null;
-            var name = ColorCodePattern.Replace(rawName, "").Trim();
+            var name = ItemNames.RemoveColorCodes(rawName);
             string previous;
             do
             {
